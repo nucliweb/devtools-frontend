@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "outDir": "."
+  },
+  "files": [
+    "hardwareConcurrencySelector.css.js",
+    "throttlingSettingsTab.css.js"
+  ]
+}

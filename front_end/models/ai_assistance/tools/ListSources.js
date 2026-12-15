@@ -1,0 +1,209 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+import * as Host from '../../../core/host/host.js';
+import * as i18n from '../../../core/i18n/i18n.js';
+import * as Platform from '../../../core/platform/platform.js';
+import * as Workspace from '../../workspace/workspace.js';
+import { isOriginAllowedByLock, resolveOriginFromLock, } from './Tool.js';
+const UIStringsNotTranslate = {
+    listingSources: 'Listing workspace sources',
+};
+const lockedString = i18n.i18n.lockedString;
+/**
+ * A tool that lists readable text network source files in the workspace, excluding Fetch/XHR responses and binary
+ * assets, with first-party sources listed before vendor dependency paths. Each file is returned with its displayName
+ * and a unique session-based numeric ID. The output is a semicolon-delimited list with an `id;name` header, plus an
+ * omitted-count footer when binary files are skipped.
+ */
+export class ListSourcesTool {
+    name = "listSources" /* ToolName.LIST_SOURCES */;
+    permissionPrompt = "never" /* PermissionPrompt.NEVER */;
+    description = 'Lists deployed and authored source files in the workspace (including source-mapped files) with their display name and unique numeric ID.';
+    static lastSourceId = 0;
+    static uiSourceCodeId = new WeakMap();
+    static idToUiSourceCode = new Map();
+    static reset() {
+        ListSourcesTool.lastSourceId = 0;
+        ListSourcesTool.uiSourceCodeId = new WeakMap();
+        ListSourcesTool.idToUiSourceCode = new Map();
+    }
+    /**
+     * Registers a readable, non-opaque `UISourceCode` in the session ID map and returns its numeric ID (reusing an
+     * existing ID if already registered). Intentionally omits origin-lock, ignore-list, Fetch/XHR, and `Network`-project
+     * checks so explicitly selected files can receive IDs; `getSourceById()` enforces the origin lock on every read.
+     * Rejects opaque origins and binary files upfront so callers do not emit unusable IDs or retain them in the map.
+     */
+    static registerSource(uiSourceCode) {
+        if (uiSourceCode.securityOrigin().isOpaque() || !isReadableSource(uiSourceCode)) {
+            return null;
+        }
+        const existing = ListSourcesTool.uiSourceCodeId.get(uiSourceCode);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const id = ++ListSourcesTool.lastSourceId;
+        ListSourcesTool.uiSourceCodeId.set(uiSourceCode, id);
+        ListSourcesTool.idToUiSourceCode.set(id, uiSourceCode);
+        return id;
+    }
+    /**
+     * Collects readable text network `UISourceCode`s allowed by the origin lock, skipping ignore-listed, Fetch/XHR, and
+     * binary files. Returns the deduplicated files alongside the count of distinct omitted binary URLs that have no
+     * readable counterpart.
+     */
+    static getUISourceCodes(originLock, 
+    // eslint-disable-next-line @devtools/no-instance-of-migrated-singletons
+    workspace = Workspace.Workspace.WorkspaceImpl.instance(), ignoreListManager = 
+    // eslint-disable-next-line @devtools/no-instance-of-migrated-singletons
+    Workspace.IgnoreListManager.IgnoreListManager.instance()) {
+        if (originLock.status !== 'ESTABLISHED_ORIGIN' || originLock.origin.isOpaque()) {
+            return { files: [], omittedBinaryCount: 0 };
+        }
+        const uiSourceCodes = new Map();
+        const omittedBinaryUrls = new Set();
+        for (const project of workspace.projectsForType(Workspace.Workspace.projectTypes.Network)) {
+            const projectOrigin = project.securityOrigin?.();
+            if (projectOrigin && !isOriginAllowedByLock(originLock, projectOrigin)) {
+                continue;
+            }
+            for (const uiSourceCode of project.uiSourceCodes()) {
+                if (uiSourceCode.isIgnoreListed(ignoreListManager)) {
+                    continue;
+                }
+                // Match the Sources panel by skipping Fetch/XHR responses; inspect those with network tools instead.
+                if (uiSourceCode.isFetchXHR()) {
+                    continue;
+                }
+                // A source map on an allowed page can still point to cross-origin URLs,
+                // so a file's origin may differ from its project's origin.
+                if (!isOriginAllowedByLock(originLock, uiSourceCode.securityOrigin())) {
+                    continue;
+                }
+                const url = uiSourceCode.url();
+                if (!isReadableSource(uiSourceCode)) {
+                    omittedBinaryUrls.add(url);
+                    continue;
+                }
+                if (!uiSourceCodes.get(url) || uiSourceCode.contentType().isFromSourceMap()) {
+                    uiSourceCodes.set(url, uiSourceCode);
+                    ListSourcesTool.registerSource(uiSourceCode);
+                }
+            }
+        }
+        // Projects can register the same URL in any order, so only count omitted URLs without a readable file.
+        for (const url of uiSourceCodes.keys()) {
+            omittedBinaryUrls.delete(url);
+        }
+        return {
+            files: Array.from(uiSourceCodes.values()),
+            omittedBinaryCount: omittedBinaryUrls.size,
+        };
+    }
+    static getSourceById(id, originLock) {
+        if (!Number.isInteger(id) || id <= 0) {
+            return undefined;
+        }
+        const file = ListSourcesTool.idToUiSourceCode.get(id);
+        if (!file || !isOriginAllowedByLock(originLock, file.securityOrigin())) {
+            return undefined;
+        }
+        return file;
+    }
+    parameters = {
+        type: 6 /* Host.AidaClient.ParametersTypes.OBJECT */,
+        description: '',
+        nullable: true,
+        required: [],
+        properties: {},
+    };
+    displayInfoFromArgs() {
+        return {
+            title: lockedString(UIStringsNotTranslate.listingSources),
+            action: 'listSources()',
+        };
+    }
+    async handler(_params, context) {
+        const originLock = context.getOriginLock();
+        const originResult = resolveOriginFromLock(originLock);
+        if ('error' in originResult) {
+            return originResult;
+        }
+        const { files, omittedBinaryCount } = ListSourcesTool.getUISourceCodes(originLock);
+        const sortedFiles = sortSourcesForListing(files);
+        const lines = sortedFiles.length === 0 ? ['No source files found for the current origin.'] : [
+            'id;name',
+            ...sortedFiles.map(file => {
+                const id = ListSourcesTool.uiSourceCodeId.get(file) ?? 0;
+                return `${id};${formatSourceName(file, originResult.origin)}`;
+            }),
+        ];
+        if (omittedBinaryCount > 0) {
+            lines.push(`(Omitted ${omittedBinaryCount} binary image/font/media/wasm files; load the network skill and call listNetworkRequests to inspect binary asset URLs.)`);
+        }
+        const result = lines.join('\n');
+        if (sortedFiles.length === 0) {
+            return { result };
+        }
+        const widget = sortedFiles.length === 1 ? { name: 'SOURCE_FILE', data: { uiSourceCode: sortedFiles[0] } } :
+            { name: 'SOURCE_FILES_LIST', data: { uiSourceCodes: sortedFiles } };
+        return { result, widgets: [widget] };
+    }
+}
+const VENDOR_PATH_PATTERN = /(?:^|\/)node_modules\/|^webpack:\/\/\/~\/|(?:^|\/)\.vite\/deps\//i;
+/**
+ * Stably partitions first-party source files ahead of known third-party sources and unambiguous
+ * package/bundler dependency paths (ignoring query and fragment components), preserving relative
+ * order within each group.
+ */
+function sortSourcesForListing(files) {
+    const firstParty = [];
+    const vendor = [];
+    for (const file of files) {
+        const urlPath = file.url().split(/[?#]/, 1)[0];
+        if (file.isKnownThirdParty() || VENDOR_PATH_PATTERN.test(urlPath)) {
+            vendor.push(file);
+        }
+        else {
+            firstParty.push(file);
+        }
+    }
+    return [...firstParty, ...vendor];
+}
+const MAX_SOURCE_PATH_LENGTH = 300;
+const MAX_SOURCE_QUERY_LENGTH = 100;
+/**
+ * Formats a source file name for display in the `listSources` and `searchInSources` outputs.
+ *
+ * `fullDisplayName()` already strips `https?://` for network files while keeping the host,
+ * and decodes URI sequences (`%0D`, `%0A`) into raw `\r` and `\n`. Re-encode carriage returns
+ * and newlines so filenames cannot break the line-delimited output. After stripping the locked
+ * same-origin host prefix, paths over 300 characters are middle-truncated with `…` and `?query`
+ * suffixes over 100 characters are tail-truncated with `…`.
+ */
+export function formatSourceName(file, establishedOrigin) {
+    const fullName = file.fullDisplayName().replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+    const siteId = establishedOrigin.siteId();
+    let displayName = fullName;
+    if (/^https?:\/\//.test(siteId) && file.origin().toLowerCase() === siteId) {
+        const hostPrefix = siteId.replace(/^https?:\/\//, '');
+        if (fullName.slice(0, hostPrefix.length).toLowerCase() === hostPrefix && fullName[hostPrefix.length] === '/') {
+            displayName = fullName.slice(hostPrefix.length);
+        }
+    }
+    const queryIndex = displayName.indexOf('?');
+    const pathPart = queryIndex === -1 ? displayName : displayName.slice(0, queryIndex);
+    const queryPart = queryIndex === -1 ? '' : displayName.slice(queryIndex);
+    return Platform.StringUtilities.trimMiddle(pathPart, MAX_SOURCE_PATH_LENGTH) +
+        Platform.StringUtilities.trimEndWithMaxLength(queryPart, MAX_SOURCE_QUERY_LENGTH);
+}
+/**
+ * Checks `mimeType` first to match `ContentData#isTextContent`, which `FileFormatter` uses to decode content.
+ * `contentType().isTextType()` reports `.wasm` scripts and binary `Fetch`/`XHR` payloads as text, and
+ * `image/svg+xml` as binary.
+ */
+function isReadableSource(uiSourceCode) {
+    const mimeType = uiSourceCode.mimeType();
+    return mimeType ? Platform.MimeType.isTextType(mimeType) : uiSourceCode.contentType().isTextType();
+}
+//# sourceMappingURL=ListSources.js.map

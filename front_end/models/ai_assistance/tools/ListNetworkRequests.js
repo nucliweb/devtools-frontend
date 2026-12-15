@@ -1,0 +1,315 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+import * as Common from '../../../core/common/common.js';
+import * as Host from '../../../core/host/host.js';
+import * as i18n from '../../../core/i18n/i18n.js';
+import * as Platform from '../../../core/platform/platform.js';
+import * as SDK from '../../../core/sdk/sdk.js';
+import * as Logs from '../../logs/logs.js';
+import { formatBytesToKb, seconds } from '../data_formatters/UnitFormatters.js';
+import { isOriginAllowedByLock, resolveOriginFromLock, } from './Tool.js';
+const UIStringsNotTranslate = {
+    listingNetworkRequests: 'Listing network requests',
+};
+const lockedString = i18n.i18n.lockedString;
+// Exclude synthetic source-map types (`sm-script`, `sm-stylesheet`) used by
+// the Sources panel; recorded network requests never carry these types.
+const VALID_RESOURCE_TYPES = new Set(Object.values(Common.ResourceType.resourceTypes).filter(type => !type.isFromSourceMap()).map(type => type.name()));
+// Matches ASCII control characters 0-31 (NUL through Unit Separator) and 127 (DEL)
+// so untrusted arguments cannot inject newlines or invisible characters into errors or UI labels.
+// Uses `/g` for replacement; check matches with `String#search` to avoid `lastIndex` state.
+const ASCII_CONTROL_CHARS_REGEX = /[\x00-\x1f\x7f]+/g;
+/**
+ * Validates and normalizes untrusted runtime `resourceTypes` arguments from model
+ * tool calls into a lowercase lookup set.
+ * Returns `null` when omitted or empty so callers return all recorded requests.
+ */
+function parseResourceTypes(rawTypes) {
+    if (rawTypes === undefined || rawTypes === null) {
+        return { types: null };
+    }
+    if (!Array.isArray(rawTypes)) {
+        return {
+            error: `Invalid resourceTypes: expected an array of strings. Valid values: ${Array.from(VALID_RESOURCE_TYPES).join(', ')}.`,
+        };
+    }
+    if (rawTypes.length === 0) {
+        return { types: null };
+    }
+    const types = new Set();
+    const invalid = new Set();
+    for (const raw of rawTypes) {
+        if (typeof raw !== 'string') {
+            invalid.add(JSON.stringify(raw) ?? String(raw));
+            continue;
+        }
+        const normalized = raw.trim().toLowerCase();
+        if (VALID_RESOURCE_TYPES.has(normalized)) {
+            types.add(normalized);
+        }
+        else {
+            const displayToken = normalized === '' || raw.search(ASCII_CONTROL_CHARS_REGEX) !== -1 ? JSON.stringify(raw) : raw;
+            invalid.add(displayToken);
+        }
+    }
+    if (invalid.size > 0) {
+        return {
+            error: `Invalid resourceTypes: ${Array.from(invalid).join(', ')}. Valid values: ${Array.from(VALID_RESOURCE_TYPES).join(', ')}.`,
+        };
+    }
+    return { types };
+}
+/**
+ * Imported HAR sessions lock to a synthetic imported-har:// origin, so the real
+ * web origin must be extracted from the first request's documentURL.
+ */
+function resolveBaseOrigin(establishedOrigin, requestsToShow) {
+    if (establishedOrigin.isFile()) {
+        return '';
+    }
+    for (const prefix of SDK.SecurityOrigin.IMPORTED_ORIGIN_PREFIXES) {
+        if (establishedOrigin.siteId().startsWith(prefix)) {
+            return Common.ParsedURL.ParsedURL.extractOrigin(requestsToShow[0].documentURL).toLowerCase();
+        }
+    }
+    return establishedOrigin.siteId();
+}
+/**
+ * Formats and shortens a request URL for a single row in the compact network table:
+ * 1. Strips newlines (`\r`, `\n`) so the URL stays on a single table line.
+ * 2. Truncates `data:` URLs over 80 chars, keeping the `<mediatype>,` header if under 60 chars.
+ * 3. Strips `baseOrigin` from same-origin URLs (when followed by `/`, `?`, `#`, or end-of-string).
+ * 4. Caps paths over 300 chars (dropping the query/hash) and `?query`/`#hash` suffixes over 100 chars.
+ */
+function formatRequestUrl(rawUrl, baseOrigin) {
+    // Semicolons remain unescaped because the trailing status;duration;size fields have fixed shapes.
+    let cleanUrl = rawUrl.replace(/[\r\n]+/g, '');
+    if (/^data:/i.test(cleanUrl)) {
+        if (cleanUrl.length <= 80) {
+            return cleanUrl;
+        }
+        const commaIndex = cleanUrl.indexOf(',');
+        let truncated;
+        if (commaIndex !== -1 && commaIndex < 60) {
+            truncated = cleanUrl.slice(0, commaIndex + 1);
+        }
+        else {
+            truncated = Platform.StringUtilities.truncateToCodeUnitLength(cleanUrl, 60);
+        }
+        return truncated + '...<truncated>';
+    }
+    if (baseOrigin !== '' && cleanUrl.slice(0, baseOrigin.length).toLowerCase() === baseOrigin) {
+        const nextChar = cleanUrl[baseOrigin.length];
+        // Verifying a path/query/hash boundary prevents stripping the base origin
+        // from cross-origin hosts like https://example.com.evil.com/x or https://example.com:8443/x.
+        if (nextChar === undefined) {
+            cleanUrl = '/';
+        }
+        else if (nextChar === '/') {
+            cleanUrl = cleanUrl.slice(baseOrigin.length);
+        }
+        else if (nextChar === '?' || nextChar === '#') {
+            cleanUrl = '/' + cleanUrl.slice(baseOrigin.length);
+        }
+    }
+    const queryOrFragmentIndex = cleanUrl.search(/[?#]/);
+    const pathPart = queryOrFragmentIndex === -1 ? cleanUrl : cleanUrl.slice(0, queryOrFragmentIndex);
+    const suffixPart = queryOrFragmentIndex === -1 ? '' : cleanUrl.slice(queryOrFragmentIndex);
+    if (pathPart.length > 300) {
+        return Platform.StringUtilities.truncateToCodeUnitLength(pathPart, 300) + '...<truncated>';
+    }
+    if (suffixPart.length > 100) {
+        return pathPart + Platform.StringUtilities.truncateToCodeUnitLength(suffixPart, 100) + '...<truncated>';
+    }
+    return cleanUrl;
+}
+/**
+ * Classifies a request's duration state, distinguishing in-flight requests (`pending`)
+ * from completed or unloaded requests that lack timing data (`unavailable`).
+ */
+export function requestDurationState(request) {
+    // Check >= 0 first so 0s data: URLs and synthetic requests with valid timing classify as `value`.
+    if (request.duration >= 0) {
+        return { type: 'value', seconds: request.duration };
+    }
+    // `duration` is -1 when `startTime` or `endTime` is unset. Finished requests without
+    // timing data and unfinished requests preserved from an unloaded page will never complete.
+    return request.finished || request.preserved ? { type: 'unavailable' } : { type: 'pending' };
+}
+/**
+ * Formats a request's duration for the compact model table.
+ */
+function formatRequestDuration(request) {
+    const state = requestDurationState(request);
+    switch (state.type) {
+        case 'value':
+            return seconds(state.seconds);
+        case 'unavailable':
+            return '-';
+        case 'pending':
+            return 'pending';
+        default:
+            Platform.assertNever(state, 'Unknown RequestDurationState type');
+    }
+}
+/**
+ * Sanitizes an HTTP request method for a single cell in the semicolon-delimited network table.
+ *
+ * Strips ASCII control characters and semicolons so malformed methods cannot break row boundaries
+ * or shift subsequent columns. Returns `'-'` when the sanitized method is empty (for example, on
+ * requests without an HTTP method).
+ */
+function formatRequestMethod(rawMethod) {
+    const cleanMethod = rawMethod.replace(ASCII_CONTROL_CHARS_REGEX, '').replaceAll(';', '').trim();
+    return cleanMethod || '-';
+}
+/**
+ * Normalizes untrusted runtime `resourceTypes` arguments into unique, non-empty lowercase strings for display.
+ */
+function normalizeDisplayResourceTypes(rawResourceTypes) {
+    if (!Array.isArray(rawResourceTypes)) {
+        return [];
+    }
+    const rawTypes = rawResourceTypes;
+    const typesSet = new Set();
+    for (const rawType of rawTypes) {
+        if (typeof rawType !== 'string') {
+            continue;
+        }
+        const normalized = rawType.replace(ASCII_CONTROL_CHARS_REGEX, '').trim().toLowerCase();
+        if (normalized !== '') {
+            typesSet.add(normalized);
+        }
+    }
+    return Array.from(typesSet);
+}
+/**
+ * Formats recorded resource type counts ordered by descending count, then code-unit name.
+ */
+function formatUnmatchedTypeCounts(counts) {
+    return Array.from(counts.entries())
+        .sort(([nameA, countA], [nameB, countB]) => countB - countA || Platform.StringUtilities.compare(nameA, nameB))
+        .map(([name, count]) => `${name} (${count})`)
+        .join(', ');
+}
+/**
+ * A tool that lists network requests recorded by DevTools.
+ * Returns a compact semicolon-delimited table (including resource type and HTTP method) of requests
+ * initiated by the conversation's established origin, optionally filtered by `resourceTypes`.
+ */
+export class ListNetworkRequestsTool {
+    name = "listNetworkRequests" /* ToolName.LIST_NETWORK_REQUESTS */;
+    permissionPrompt = "never" /* PermissionPrompt.NEVER */;
+    description = 'Returns a compact semicolon-delimited table (id;type;method;url;status;duration;size — request ID, resource type, HTTP method, URL, HTTP status code, duration, and transfer size) of requests initiated by the conversation\'s established origin. Optionally filters the returned requests by resourceTypes.';
+    #networkLog;
+    constructor(networkLog) {
+        this.#networkLog = networkLog;
+    }
+    parameters = {
+        type: 6 /* Host.AidaClient.ParametersTypes.OBJECT */,
+        description: '',
+        nullable: false,
+        required: [],
+        properties: {
+            resourceTypes: {
+                type: 5 /* Host.AidaClient.ParametersTypes.ARRAY */,
+                description: `Optional list of resource types to include (for example, ["fetch", "xhr"]). Omit or pass an empty array to return all requests. Valid values: ${Array.from(VALID_RESOURCE_TYPES).join(', ')}.`,
+                items: {
+                    type: 1 /* Host.AidaClient.ParametersTypes.STRING */,
+                    description: 'A network resource type name.',
+                },
+                nullable: true,
+            },
+        },
+    };
+    displayInfoFromArgs(args) {
+        const types = normalizeDisplayResourceTypes(args?.resourceTypes);
+        if (types.length === 0) {
+            return {
+                title: lockedString(UIStringsNotTranslate.listingNetworkRequests),
+                action: 'listNetworkRequests()',
+            };
+        }
+        return {
+            title: lockedString(`${UIStringsNotTranslate.listingNetworkRequests} (${types.join(', ')})`),
+            action: `listNetworkRequests({resourceTypes: ${JSON.stringify(types)}})`,
+        };
+    }
+    /**
+     * Handles the request to list network requests.
+     * Returns a compact semicolon-delimited table (including resource type and HTTP method) of requests
+     * initiated by the conversation's established origin, optionally filtered by `resourceTypes`.
+     */
+    async handler(params, context) {
+        // A conversation is locked to an origin once the first query is made.
+        // We only allow inspecting requests matching the conversation's established origin.
+        const originLock = context.getOriginLock();
+        const originResult = resolveOriginFromLock(originLock);
+        if ('error' in originResult) {
+            return originResult;
+        }
+        const establishedOrigin = originResult.origin;
+        const parsedTypes = parseResourceTypes(params?.resourceTypes);
+        if ('error' in parsedTypes) {
+            return parsedTypes;
+        }
+        const typeFilter = parsedTypes.types;
+        // eslint-disable-next-line @devtools/no-instance-of-migrated-singletons
+        const networkLog = this.#networkLog ?? Logs.NetworkLog.NetworkLog.instance();
+        let hasCrossOriginRequest = false;
+        const requestsToShow = [];
+        const unmatchedTypeCounts = new Map();
+        for (const request of networkLog.requests()) {
+            // If the request's initiator origin does not match the locked origin, skip it.
+            if (!isOriginAllowedByLock(originLock, request.initiatorSecurityOrigin())) {
+                hasCrossOriginRequest = true;
+                continue;
+            }
+            const typeName = request.resourceType().name();
+            if (!typeFilter || typeFilter.has(typeName)) {
+                requestsToShow.push(request);
+            }
+            else {
+                unmatchedTypeCounts.set(typeName, (unmatchedTypeCounts.get(typeName) ?? 0) + 1);
+            }
+        }
+        if (requestsToShow.length === 0) {
+            if (typeFilter && unmatchedTypeCounts.size > 0) {
+                return {
+                    result: `No network requests matched resourceTypes [${Array.from(typeFilter).join(', ')}]. Recorded types for this origin: ${formatUnmatchedTypeCounts(unmatchedTypeCounts)}. Omit resourceTypes or filter by one of the recorded types to inspect them.`,
+                };
+            }
+            if (hasCrossOriginRequest) {
+                return {
+                    error: `No requests showing with origin ${establishedOrigin.siteId()}. This conversation is locked to ${establishedOrigin
+                        .siteId()} (for example from a selected cross-origin file in Sources or an earlier page). Ask the user to start a new chat and remove the cross-origin file from context (or select a resource from the current page first).`,
+                };
+            }
+            return {
+                error: 'No network requests have been recorded. DevTools only records requests made while DevTools is open and network recording is enabled (and the log has not been cleared). Ask the user to ensure network recording is enabled, reload the page or repeat the action that triggers the request, and try again.',
+            };
+        }
+        const baseOrigin = resolveBaseOrigin(establishedOrigin, requestsToShow);
+        const HEADER = 'id;type;method;url;status;duration;size';
+        const lines = baseOrigin ? [`origin: ${baseOrigin} (omitted from same-origin /... URLs)`, HEADER] : [HEADER];
+        for (const request of requestsToShow) {
+            const id = request.requestId().replace(/[\r\n]+/g, '');
+            const type = request.resourceType().name();
+            const method = formatRequestMethod(request.requestMethod);
+            const url = formatRequestUrl(request.url(), baseOrigin);
+            const duration = formatRequestDuration(request);
+            lines.push(`${id};${type};${method};${url};${request.statusCode};${duration};${formatBytesToKb(request.transferSize)}`);
+        }
+        return {
+            result: lines.join('\n'),
+            widgets: [{
+                    name: 'NETWORK_REQUESTS_LIST',
+                    data: {
+                        requests: requestsToShow,
+                    },
+                }],
+        };
+    }
+}
+//# sourceMappingURL=ListNetworkRequests.js.map

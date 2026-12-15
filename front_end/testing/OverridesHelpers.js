@@ -1,0 +1,65 @@
+// Copyright 2022 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+import * as Common from '../core/common/common.js';
+import * as Platform from '../core/platform/platform.js';
+import * as TextUtils from '../core/text_utils/text_utils.js';
+import * as Persistence from '../models/persistence/persistence.js';
+import * as Workspace from '../models/workspace/workspace.js';
+const { urlString } = Platform.DevToolsPath;
+export async function createWorkspaceProject(baseUrl, files) {
+    const networkPersistenceManager = Persistence.NetworkPersistenceManager.NetworkPersistenceManager.instance();
+    const fileSystem = {
+        fileSystemPath: () => baseUrl,
+        fileSystemBaseURL: urlString `${baseUrl}/`,
+        type: () => Workspace.Workspace.projectTypes.FileSystem,
+        fileSystem: () => ({
+            supportsAutomapping: () => false,
+        }),
+    };
+    const uiSourceCodes = new Map();
+    const mockProject = Object.assign(Object.create(Persistence.FileSystemWorkspaceBinding.FileSystem.prototype), {
+        uiSourceCodes: () => Array.from(uiSourceCodes.values()),
+        id: () => baseUrl,
+        fileSystemPath: () => baseUrl,
+        uiSourceCodeForURL: (url) => {
+            return uiSourceCodes.get(url) || null;
+        },
+        type: () => Workspace.Workspace.projectTypes.FileSystem,
+        initialGitFolders: () => [],
+        fileSystem: () => ({
+            type: () => 'filesystem',
+        }),
+        fileSystemBaseURL: urlString `${baseUrl}/`,
+        createFile: () => Promise.resolve(null),
+    });
+    await networkPersistenceManager.setProject(mockProject);
+    for (const file of files) {
+        const initialEncodedPath = file.path.concat(file.name);
+        const encodedPathParts = Persistence.NetworkPersistenceManager.NetworkPersistenceManager.encodeEncodedPathToLocalPathParts(initialEncodedPath);
+        const rawPath = Common.ParsedURL.ParsedURL.join(encodedPathParts, '/');
+        const encodedPath = Common.ParsedURL.ParsedURL.rawPathToEncodedPathString(rawPath);
+        const fileUrl = Common.ParsedURL.ParsedURL.concatenate(baseUrl, '/', encodedPath);
+        uiSourceCodes.set(fileUrl, {
+            requestContentData: () => Promise.resolve(new TextUtils.ContentData.ContentData(file.content, /* isBase64=*/ false, 'text/plain')),
+            url: () => fileUrl,
+            project: () => {
+                return { ...fileSystem, requestFileBlob: () => new Blob([file.content]) };
+            },
+            name: () => file.name,
+            setWorkingCopy: () => { },
+            commitWorkingCopy: () => { },
+            forceLoadOnCheckContent: () => { },
+            addEventListener: () => ({}),
+            removeEventListener: () => { },
+            isDirty: () => false,
+            hasCommits: () => false,
+            content: () => file.content,
+        });
+    }
+    await networkPersistenceManager.setProject(mockProject);
+    const workspace = Workspace.Workspace.WorkspaceImpl.instance();
+    workspace.addProject(mockProject);
+    return networkPersistenceManager;
+}
+//# sourceMappingURL=OverridesHelpers.js.map

@@ -1,0 +1,3550 @@
+// Copyright 2018 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+/* eslint-disable @devtools/no-imperative-dom-api */
+import * as Common from '../../core/common/common.js';
+import * as Host from '../../core/host/host.js';
+import * as i18n from '../../core/i18n/i18n.js';
+import * as Platform from '../../core/platform/platform.js';
+import * as SDK from '../../core/sdk/sdk.js';
+import * as TextUtils from '../../core/text_utils/text_utils.js';
+import * as Badges from '../../models/badges/badges.js';
+import * as Bindings from '../../models/bindings/bindings.js';
+import * as Elements from '../../models/elements/elements.js';
+import * as Tooltips from '../../ui/components/tooltips/tooltips.js';
+import { createIcon } from '../../ui/kit/kit.js';
+import * as ColorPicker from '../../ui/legacy/components/color_picker/color_picker.js';
+import * as InlineEditor from '../../ui/legacy/components/inline_editor/inline_editor.js';
+import * as UI from '../../ui/legacy/legacy.js';
+import { Directives, html, i18nTemplate as litI18nTemplate, nothing, render, } from '../../ui/lit/lit.js';
+import * as SettingsUI from '../../ui/settings/settings.js';
+import * as VisualLogging from '../../ui/visual_logging/visual_logging.js';
+import { BezierPopoverIcon, ColorSwatchPopoverIcon, ShadowSwatchPopoverHelper, } from './ColorSwatchPopoverIcon.js';
+import * as ElementsComponents from './components/components.js';
+import { cssRuleValidatorsMap } from './CSSRuleValidator.js';
+import { CSSValueTraceView } from './CSSValueTraceView.js';
+import { ElementsPanel } from './ElementsPanel.js';
+import { BinOpRenderer, EditableContent, Renderer, rendererBase, RenderingContext, StringRenderer, URLRenderer, ValueEditEvent, ValueUpdateTracking, } from './PropertyRenderer.js';
+import { StyleEditorWidget } from './StyleEditorWidget.js';
+import { getCssDeclarationAsJavascriptProperty } from './StylePropertyUtils.js';
+import { CSSPropertyPrompt, REGISTERED_PROPERTY_SECTION_NAME } from './StylesSidebarPane.js';
+const { classMap, ifDefined, ref, until } = Directives;
+const { ifExpanded } = Tooltips.Tooltip;
+const ASTUtils = SDK.CSSPropertyParser.ASTUtils;
+const FlexboxEditor = ElementsComponents.StylePropertyEditor.FlexboxEditor;
+const GridEditor = ElementsComponents.StylePropertyEditor.GridEditor;
+const GridLanesEditor = ElementsComponents.StylePropertyEditor.GridLanesEditor;
+const { widget } = UI.Widget;
+const UIStrings = {
+    /**
+     * @description Text in the color swatch popover icon of the Elements panel.
+     */
+    shiftClickToChangeColorFormat: 'Shift + Click to change color format',
+    /**
+     * @description Swatch icon element title in the color swatch popover icon of the Elements panel.
+     * @example {Shift + Click to change color format.} PH1
+     */
+    openColorPickerS: 'Open color picker. {PH1}',
+    /**
+     * @description Context menu item for style property in edit mode.
+     */
+    togglePropertyAndContinueEditing: 'Toggle property and continue editing',
+    /**
+     * @description Context menu item for style property in edit mode.
+     */
+    openInSourcesPanel: 'Open in Sources panel',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy CSS declaration.
+     */
+    copyDeclaration: 'Copy declaration',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy CSS property.
+     */
+    copyProperty: 'Copy property',
+    /**
+     * @description A context menu item in the Watch expressions sidebar of the Sources panel and Network panel request.
+     */
+    copyValue: 'Copy value',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy CSS rule.
+     */
+    copyRule: 'Copy rule',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy all CSS declarations.
+     */
+    copyAllDeclarations: 'Copy all declarations',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to view the computed CSS property value.
+     */
+    viewComputedValue: 'View computed value',
+    /**
+     * @description Tooltip text for a style property overridden by an animation. The placeholder is a link that opens
+     * the Animations panel.
+     * @example {Open Animations panel} PH1
+     */
+    overriddenByAnimation: 'Overridden by animation styles. {PH1}',
+    /**
+     * @description Link text in the tooltip to open the Animations panel.
+     */
+    openAnimationsPanel: 'Open Animations panel',
+    /**
+     * @description Title of the button that opens the flexbox editor in the Styles tab of the Elements panel.
+     */
+    flexboxEditorButton: 'Open `flexbox` editor',
+    /**
+     * @description Title of the button that opens the CSS Grid editor in the Styles tab of the Elements panel.
+     */
+    gridEditorButton: 'Open `grid` editor',
+    /**
+     * @description Title of the button that opens the CSS Grid Lanes editor in the Styles tab of the Elements panel.
+     */
+    gridLanesEditorButton: 'Open `grid-lanes` editor',
+    /**
+     * @description Title of the button that opens the CSS position-area editor in the Styles tab of the Elements panel.
+     */
+    positionAreaEditorButton: 'Open `position-area` editor',
+    /**
+     * @description Tooltip text for an icon that opens the shadow editor. The shadow editor is a tool
+     * which allows the user to edit CSS shadow properties.
+     */
+    openShadowEditor: 'Open shadow editor',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy CSS declaration as JavaScript property.
+     */
+    copyCssDeclarationAsJs: 'Copy declaration as JS',
+    /**
+     * @description A context menu item in the Styles tab of the Elements panel to copy all declarations of CSS rule as JavaScript properties.
+     */
+    copyAllCssDeclarationsAsJs: 'Copy all declarations as JS',
+    /**
+     * @description Title of the link in the Styles tab of the Elements panel to jump to the Animations panel.
+     */
+    jumpToAnimationsPanel: 'Jump to Animations panel',
+    /**
+     * @description Text displayed in a tooltip shown when hovering over a CSS property value references a name that is not
+     *             defined and cannot be linked to.
+     * @example {--my-linkable-name} PH1
+     */
+    sIsNotDefined: '{PH1} isn’t defined',
+    /**
+     * @description Text in the Styles tab of the Elements panel.
+     */
+    invalidPropertyValue: 'Invalid property value',
+    /**
+     * @description Text in the Styles tab of the Elements panel.
+     */
+    unknownPropertyName: 'Unknown property name',
+    /**
+     * @description Announcement string for invalid properties.
+     * @example {Invalid property value} PH1
+     * @example {font-size} PH2
+     * @example {invalidValue} PH3
+     */
+    invalidString: '{PH1}, property name: {PH2}, property value: {PH3}',
+    /**
+     * @description Title in the Styles tab for the icon button for jumping to the anchor node.
+     */
+    jumpToAnchorNode: 'Jump to anchor node',
+    /**
+     * @description Title of the button that opens the position-try option menu in the Styles tab of the Elements panel.
+     */
+    positionTrySwatchButton: 'Force `position-try` option',
+    /**
+     * @description Label for the default (unforced) option in the position-try menu in the Styles tab of the Elements panel.
+     */
+    defaultPositionTryOption: 'Default',
+    /**
+     * @description Label for the base style (no fallback) option in the position-try menu in the Styles tab of the Elements panel.
+     */
+    basePositionTryOption: 'Base',
+};
+const str_ = i18n.i18n.registerUIStrings('panels/elements/StylePropertyTreeElement.ts', UIStrings);
+const i18nString = i18n.i18n.getLocalizedString.bind(undefined, str_);
+const i18nTemplate = litI18nTemplate.bind(undefined, str_);
+const parentMap = new WeakMap();
+const EnvFunctionRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.EnvFunctionMatch);
+// clang-format off
+export class EnvFunctionRenderer extends EnvFunctionRendererBase {
+    propertyData;
+    matchedStyles;
+    computedStyles;
+    computedStyleExtraFields;
+    // clang-format on
+    constructor(propertyData, matchedStyles, computedStyles, computedStyleExtraFields) {
+        super();
+        this.propertyData = propertyData;
+        this.matchedStyles = matchedStyles;
+        this.computedStyles = computedStyles;
+        this.computedStyleExtraFields = computedStyleExtraFields;
+    }
+    render(match, context) {
+        const [, fallbackNodes] = ASTUtils.callArgs(match.node);
+        if (match.value) {
+            const substitution = context.tracing?.substitution();
+            if (substitution) {
+                if (match.varNameIsValid) {
+                    return html `${match.value}`;
+                }
+                return Renderer.render(fallbackNodes, substitution.renderingContext(context), context.callbacks);
+            }
+        }
+        const func = this.propertyData ?
+            getTracingTooltip('env', match.node, this.matchedStyles, this.computedStyles, this.computedStyleExtraFields, context, this.propertyData.stylesContainer(), this.propertyData.tooltipIdFactory, this.propertyData.property, this.propertyData.parentShorthand()?.property.name) :
+            'env';
+        const valueClass = classMap({ 'inactive-value': !match.varNameIsValid });
+        const fallbackClass = classMap({ 'inactive-value': match.varNameIsValid });
+        // clang-format off
+        return html `<span>${func}(<span class=${valueClass}>${match.varName}</span>${fallbackNodes
+            ? html `, <span class=${fallbackClass}>${Renderer.render(fallbackNodes, context)}</span>`
+            : nothing})</span>`;
+        // clang-format on
+    }
+}
+const FlexGridRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.FlexGridGridLanesMatch);
+// clang-format off
+export class FlexGridRenderer extends FlexGridRendererBase {
+    // clang-format on
+    #propertyData;
+    #stylesContainer;
+    constructor(stylesContainer, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match, context) {
+        const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
+        if (!this.#propertyData?.editable()) {
+            return children;
+        }
+        const key = `${this.#propertyData.section().getSectionIdx()}_${this.#propertyData.section().nextEditorTriggerButtonIdx++}`;
+        function getEditorClass(layoutType) {
+            switch (layoutType) {
+                case "flex" /* SDK.CSSPropertyParserMatchers.LayoutType.FLEX */:
+                    return FlexboxEditor;
+                case "grid" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID */:
+                    return GridEditor;
+                case "grid-lanes" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID_LANES */:
+                    return GridLanesEditor;
+            }
+        }
+        function getButtonTitle(layoutType) {
+            switch (layoutType) {
+                case "flex" /* SDK.CSSPropertyParserMatchers.LayoutType.FLEX */:
+                    return i18nString(UIStrings.flexboxEditorButton);
+                case "grid" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID */:
+                    return i18nString(UIStrings.gridEditorButton);
+                case "grid-lanes" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID_LANES */:
+                    return i18nString(UIStrings.gridLanesEditorButton);
+            }
+        }
+        function getSwatchType(layoutType) {
+            switch (layoutType) {
+                case "flex" /* SDK.CSSPropertyParserMatchers.LayoutType.FLEX */:
+                    return Host.UserMetrics.SwatchType.FLEX;
+                case "grid" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID */:
+                    return Host.UserMetrics.SwatchType.GRID;
+                case "grid-lanes" /* SDK.CSSPropertyParserMatchers.LayoutType.GRID_LANES */:
+                    return Host.UserMetrics.SwatchType.GRID_LANES;
+            }
+        }
+        const button = StyleEditorWidget.createTriggerButton(this.#stylesContainer, this.#propertyData.section(), getEditorClass(match.layoutType), getButtonTitle(match.layoutType), key, match.layoutType, () => {
+            Host.userMetrics.swatchActivated(getSwatchType(match.layoutType));
+        });
+        return html `${children}${button}`;
+    }
+}
+const CSSWideKeywordRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.CSSWideKeywordMatch);
+// clang-format off
+export class CSSWideKeywordRenderer extends CSSWideKeywordRendererBase {
+    // clang-format on
+    #propertyData;
+    #stylesContainer;
+    constructor(stylesContainer, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match, context) {
+        const resolvedProperty = match.resolveProperty();
+        if (!resolvedProperty) {
+            return html `${match.text}`;
+        }
+        const swatch = html `<devtools-link-swatch .data=${{
+            text: match.text,
+            tooltip: resolvedProperty ? undefined : { title: i18nString(UIStrings.sIsNotDefined, { PH1: match.text }) },
+            isDefined: Boolean(resolvedProperty),
+            onLinkActivate: () => resolvedProperty && this.#stylesContainer.jumpToDeclaration(resolvedProperty),
+            jslogContext: 'css-wide-keyword-link',
+        }}></devtools-link-swatch>`;
+        if (SDK.CSSMetadata.cssMetadata().isColorAwareProperty(resolvedProperty.name) ||
+            SDK.CSSMetadata.cssMetadata().isCustomProperty(resolvedProperty.name)) {
+            const color = Common.Color.parse(context.matchedResult.getComputedText(match.node));
+            if (color) {
+                const colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
+                return this.#propertyData?.editable() ?
+                    html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${swatch}</devtools-widget>` :
+                    html `${colorSwatch}${swatch}`;
+            }
+        }
+        return swatch;
+    }
+}
+export function handleVarDefinitionActivate(variable, stylesContainer) {
+    Host.userMetrics.actionTaken(Host.UserMetrics.Action.CustomPropertyLinkClicked);
+    Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.VAR_LINK);
+    if (typeof variable === 'string') {
+        stylesContainer.jumpToProperty(variable) ||
+            stylesContainer.jumpToProperty('initial-value', variable, REGISTERED_PROPERTY_SECTION_NAME);
+    }
+    else if (variable.declaration instanceof SDK.CSSProperty.CSSProperty) {
+        stylesContainer.revealProperty(variable.declaration);
+    }
+    else if (variable.declaration instanceof SDK.CSSMatchedStyles.CSSRegisteredProperty) {
+        stylesContainer.jumpToProperty('initial-value', variable.name, REGISTERED_PROPERTY_SECTION_NAME);
+    }
+}
+const VariableRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.VariableMatch);
+// clang-format off
+export class VariableRenderer extends VariableRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #propertyData;
+    #matchedStyles;
+    #computedStyles;
+    #computedStyleExtraFields;
+    constructor(stylesContainer, propertyData, matchedStyles, computedStyles, computedStyleExtraFields) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+        this.#matchedStyles = matchedStyles;
+        this.#computedStyles = computedStyles;
+        this.#computedStyleExtraFields = computedStyleExtraFields;
+    }
+    render(match, context) {
+        if (this.#propertyData?.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule) {
+            return Renderer.render(ASTUtils.children(match.node), context);
+        }
+        const { declaration, value: variableValue } = match.resolveVariable() ?? {};
+        const fromFallback = variableValue === undefined;
+        const computedValue = variableValue ?? match.fallbackValue();
+        const onLinkActivate = (name) => handleVarDefinitionActivate(declaration ?? name, this.#stylesContainer);
+        const substitution = context.tracing?.substitution({ match, context });
+        if (substitution) {
+            if (declaration?.declaration) {
+                const nodes = Renderer.renderValueNodes({ name: declaration.name, value: declaration.value ?? '' }, substitution.cachedParsedValue(declaration.declaration, this.#matchedStyles, this.#computedStyles), getPropertyRenderers(declaration.name, declaration.style, this.#stylesContainer, this.#matchedStyles, null, this.#computedStyles, this.#computedStyleExtraFields), substitution, undefined, undefined, context.callbacks);
+                return nodes;
+            }
+            if (!declaration && match.fallback) {
+                return Renderer.render(match.fallback, substitution.renderingContext(context), context.callbacks);
+            }
+        }
+        let colorSwatch = null;
+        const onColor = fromFallback ? (newColor) => {
+            // A fallback that only has text, i.e. a color-mix(), does not change the color of this swatch.
+            if (colorSwatch && newColor && typeof newColor !== 'string') {
+                colorSwatch.setColor(newColor);
+            }
+        } : undefined;
+        const renderedFallback = match.fallback ? Renderer.render(match.fallback, context, { onColor }) : undefined;
+        const varCall = this.#propertyData ?
+            getTracingTooltip('var', match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields, context, this.#stylesContainer, this.#propertyData.tooltipIdFactory, this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
+            undefined;
+        const tooltipId = getTooltipId(this.#propertyData, 'custom-property-var');
+        const tooltip = tooltipId ? { tooltipId } : undefined;
+        // clang-format off
+        const varSwatch = html `<span
+        data-title=${computedValue || ''}
+        jslog=${VisualLogging.link('css-variable').track({ click: true, hover: true })}>${varCall ?? 'var'}(<devtools-link-swatch class=css-var-link .data=${{
+            tooltip,
+            text: match.name,
+            isDefined: computedValue !== null && !fromFallback,
+            onLinkActivate,
+        }}></devtools-link-swatch>${renderedFallback ? html `, ${renderedFallback}` : nothing})</span>${tooltipId ? html `<devtools-tooltip
+            id=${tooltipId}
+            variant=rich
+            jslogContext=elements.css-var>${widget(ElementsComponents.CSSVariableValueView.CSSVariableValueView, {
+            variableName: match.name,
+            value: variableValue ?? undefined,
+            details: this.#stylesContainer.getRegisteredPropertyDetails(this.#matchedStyles, match.name),
+        })}</devtools-tooltip>` : nothing}`;
+        // clang-format on
+        const color = computedValue && Common.Color.parse(computedValue);
+        if (!color) {
+            return varSwatch;
+        }
+        colorSwatch =
+            new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
+        return this.#propertyData?.editable() ?
+            html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
+            html `${colorSwatch}${varSwatch}`;
+    }
+}
+const VariableNameRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.VariableNameMatch);
+// clang-format off
+export class VariableNameRenderer extends VariableNameRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #propertyData;
+    #matchedStyles;
+    constructor(stylesContainer, propertyData, matchedStyles) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+        this.#matchedStyles = matchedStyles;
+    }
+    render(match, _context) {
+        if (this.#propertyData?.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule) {
+            return html `${match.text}`;
+        }
+        const { declaration, value: variableValue } = match.resolveVariable() ?? {};
+        const isDefined = variableValue !== undefined;
+        const onLinkActivate = (name) => handleVarDefinitionActivate(declaration ?? name, this.#stylesContainer);
+        const tooltipId = getTooltipId(this.#propertyData, 'custom-property-var');
+        const tooltip = tooltipId ? { tooltipId } : undefined;
+        // clang-format off
+        return html `<devtools-link-swatch class=css-var-link .data=${{
+            tooltip,
+            text: match.text,
+            isDefined,
+            onLinkActivate,
+        }}></devtools-link-swatch>${tooltipId ? html `<devtools-tooltip
+        id=${tooltipId}
+        variant=rich
+        jslogContext=elements.css-var>${widget(ElementsComponents.CSSVariableValueView.CSSVariableValueView, {
+            variableName: match.text,
+            value: variableValue ?? undefined,
+            details: this.#stylesContainer.getRegisteredPropertyDetails(this.#matchedStyles, match.text),
+        })}</devtools-tooltip>` : nothing}`;
+        // clang-format on
+    }
+}
+const AttributeRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.AttributeMatch);
+// clang-format off
+export class AttributeRenderer extends AttributeRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #propertyData;
+    #matchedStyles;
+    #computedStyles;
+    #computedStyleExtraFields;
+    constructor(stylesContainer, propertyData, matchedStyles, computedStyles, computedStyleExtraFields) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+        this.#matchedStyles = matchedStyles;
+        this.#computedStyles = computedStyles;
+        this.#computedStyleExtraFields = computedStyleExtraFields;
+    }
+    render(match, context) {
+        if (this.#propertyData?.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule) {
+            return Renderer.render(ASTUtils.children(match.node), context);
+        }
+        const rawValue = match.rawAttributeValue();
+        const attributeValue = match.resolveAttributeValue();
+        const fromFallback = attributeValue === null;
+        const attributeMissing = rawValue === null;
+        const typeError = fromFallback && !attributeMissing;
+        const attributeClass = attributeMissing ? 'inactive' : '';
+        const typeClass = typeError ? 'inactive' : '';
+        const fallbackClass = fromFallback ? '' : 'inactive';
+        const computedValue = attributeValue ?? match.fallbackValue();
+        const substitution = context.tracing?.substitution({ match, context });
+        if (substitution) {
+            // TODO(b/441945435): If we combine these conditions, we can, when no fallback is
+            // specified but the type check fails, render a series of substitutions
+            // which may help debug why the type check failed. However, we can't
+            // distinguish ordinary type mismatch from cycles, and we need a way
+            // to handle cycles. And we may want UI for showing the substitutions
+            // anyway, even when a fallback is specified.
+            if (fromFallback) {
+                if (match.fallback) {
+                    return Renderer.render(match.fallback, substitution.renderingContext(context), context.callbacks);
+                }
+            }
+            else if (match.substitutionText !== null) {
+                const matching = SDK.CSSPropertyParser.matchDeclaration('--property', match.substitutionText, this.#matchedStyles.propertyMatchers(match.style, this.#computedStyles));
+                return Renderer.renderValueNodes({ name: '--property', value: match.substitutionText }, matching, getPropertyRenderers('--property', match.style, this.#stylesContainer, this.#matchedStyles, null, this.#computedStyles, this.#computedStyleExtraFields), substitution, undefined, undefined, context.callbacks);
+            }
+        }
+        let colorSwatch = null;
+        const onColor = fromFallback ? (newColor) => {
+            // A fallback that only has text, i.e. a color-mix(), does not change the color of this swatch.
+            if (colorSwatch && newColor && typeof newColor !== 'string') {
+                colorSwatch.setColor(newColor);
+            }
+        } : undefined;
+        const renderedFallback = match.fallback ? Renderer.render(match.fallback, context, { onColor }) : undefined;
+        const attrCall = this.#propertyData ?
+            getTracingTooltip('attr', match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields, context, this.#stylesContainer, this.#propertyData.tooltipIdFactory, this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
+            undefined;
+        const tooltipId = attributeMissing ? undefined : getTooltipId(this.#propertyData, 'custom-attribute');
+        const tooltip = tooltipId ? { tooltipId } : undefined;
+        // clang-format off
+        const varSwatch = html `<span
+        data-title=${computedValue || ''}
+        jslog=${VisualLogging.link('css-variable').track({ click: true, hover: true })}
+        >${attrCall ?? 'attr'}(<devtools-link-swatch class=${attributeClass} .data=${{
+            tooltip,
+            text: match.name,
+            isDefined: true,
+            onLinkActivate: () => this.#handleAttributeActivate(this.#matchedStyles.originatingNodeForStyle(match.style), match.name),
+        }}></devtools-link-swatch>${tooltipId ? html `<devtools-tooltip
+          id=${tooltipId}
+          variant=rich
+          jslogContext=elements.css-var
+        >${JSON.stringify(rawValue)}</devtools-tooltip>` : nothing}${match.type ? html ` <span class=${typeClass}>${match.type}</span>` : nothing}${renderedFallback ? html `, <span class=${fallbackClass}>${renderedFallback}</span>` : nothing})</span>`;
+        // clang-format on
+        const color = computedValue && Common.Color.parse(computedValue);
+        if (!color) {
+            return varSwatch;
+        }
+        colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
+        return this.#propertyData?.editable() ?
+            html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${varSwatch}</devtools-widget>` :
+            html `${colorSwatch}${varSwatch}`;
+    }
+    #handleAttributeActivate(node, attribute) {
+        if (!node) {
+            return;
+        }
+        Host.userMetrics.actionTaken(Host.UserMetrics.Action.AttributeLinkClicked);
+        Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ATTR_LINK);
+        ElementsPanel.instance().highlightNodeAttribute(node, attribute);
+    }
+}
+const RelativeColorChannelRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.RelativeColorChannelMatch);
+// clang-format off
+export class RelativeColorChannelRenderer extends RelativeColorChannelRendererBase {
+    // clang-format on
+    #propertyData;
+    constructor(propertyData) {
+        super();
+        this.#propertyData = propertyData;
+    }
+    render(match, context) {
+        const color = context.findParent(match.node, SDK.CSSPropertyParserMatchers.ColorMatch);
+        if (!color?.relativeColor) {
+            return html `${match.text}`;
+        }
+        const value = match.getColorChannelValue(color.relativeColor);
+        if (value === null) {
+            return html `${match.text}`;
+        }
+        const evaluation = context.tracing?.applyEvaluation([], () => ({ template: html `${value.toFixed(3)}` }));
+        if (evaluation) {
+            return evaluation;
+        }
+        const tooltipId = getTooltipId(this.#propertyData, 'relative-color-channel');
+        if (!tooltipId) {
+            return html `<span>${match.text}</span>`;
+        }
+        return html `<span aria-details=${tooltipId}>${match.text}</span><devtools-tooltip
+        id=${tooltipId}
+        variant=rich
+        jslogContext=elements.relative-color-channel>${value.toFixed(3)}</devtools-tooltip>`;
+    }
+}
+function colorToText(color) {
+    return typeof color === 'string' ? color : (color.getAuthoredText() ?? color.asString());
+}
+const ColorRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.ColorMatch);
+// clang-format off
+export class ColorRenderer extends ColorRendererBase {
+    // clang-format on
+    #propertyData;
+    #stylesContainer;
+    constructor(stylesContainer, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+    }
+    #getValueChild(match, context, onAngle) {
+        if (match.node.name !== 'CallExpression') {
+            return { valueChild: html `<span>${match.text}</span>` };
+        }
+        const func = context.matchedResult.ast.text(match.node.getChild('Callee'));
+        const args = ASTUtils.siblings(match.node.getChild('ArgList'));
+        const childTracingContexts = context.tracing?.evaluation([args], { match, context }) ?? undefined;
+        const renderingContext = childTracingContexts?.at(0)?.renderingContext(context) ?? context;
+        const nodes = Renderer.render(args, renderingContext, { onAngle });
+        const valueChild = html `<span>${this.#propertyData ?
+            getTracingTooltip(func, match.node, this.#propertyData.matchedStyles(), this.#propertyData.getComputedStyles() ?? new Map(), this.#propertyData.getComputedStyleExtraFields(), renderingContext, this.#stylesContainer, this.#propertyData.tooltipIdFactory, this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
+            func}${nodes}</span>`;
+        return { valueChild, childTracingContexts };
+    }
+    render(match, context) {
+        let colorSwatch = null;
+        // For hsl/hwb colors, hook up the angle swatch for the hue.
+        const onAngle = match.node.name === 'CallExpression' &&
+            context.ast.text(match.node.getChild('Callee')).match(/^(hsla?|hwba?)/) ?
+            (angle) => {
+                const hue = Common.Color.parseHueNumeric(`${angle.value}${angle.unit}`);
+                const color = colorSwatch?.color;
+                // A hue of 0 is a hue as well.
+                if (hue === null || !colorSwatch || !color) {
+                    return;
+                }
+                if (color.is("hsl" /* Common.Color.Format.HSL */) || color.is("hsla" /* Common.Color.Format.HSLA */)) {
+                    colorSwatch.setColor(new Common.Color.HSL(hue, color.s, color.l, color.alpha));
+                }
+                else if (color.is("hwb" /* Common.Color.Format.HWB */) || color.is("hwba" /* Common.Color.Format.HWBA */)) {
+                    colorSwatch.setColor(new Common.Color.HWB(hue, color.w, color.b, color.alpha));
+                }
+            } : undefined;
+        const { valueChild, childTracingContexts } = this.#getValueChild(match, context, onAngle);
+        let colorText = context.matchedResult.getComputedText(match.node);
+        if (match.relativeColor) {
+            const fakeSpan = document.body.appendChild(document.createElement('span'));
+            fakeSpan.style.backgroundColor = colorText;
+            colorText = window.getComputedStyle(fakeSpan).backgroundColor?.toString() || colorText;
+            fakeSpan.remove();
+        }
+        // Now try render a color swatch if the result is parsable.
+        const color = Common.Color.parse(colorText);
+        if (!color) {
+            if (match.node.name === 'CallExpression') {
+                return Renderer.render(ASTUtils.children(match.node), context);
+            }
+            return html `${colorText}`;
+        }
+        if (match.node.name === 'CallExpression' && childTracingContexts) {
+            const evaluation = context.tracing?.applyEvaluation(childTracingContexts, () => {
+                const displayColor = color.as(((color.alpha ?? 1) !== 1) ? "hexa" /* Common.Color.Format.HEXA */ : "hex" /* Common.Color.Format.HEX */);
+                const swatch = new ColorRenderer(this.#stylesContainer, null)
+                    .renderColorSwatch(displayColor.isGamutClipped() ? color : (displayColor.nickname() ?? displayColor), match, context);
+                return { template: html `${swatch}<span>${displayColor.asString()}</span>` };
+            });
+            if (evaluation) {
+                return evaluation;
+            }
+        }
+        colorSwatch = this.renderColorSwatch(color, match, context);
+        return this.#propertyData?.editable() ?
+            html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${valueChild}</devtools-widget>` :
+            html `${colorSwatch}${valueChild}`;
+    }
+    // Renders a swatch for `color`. When the user changes the color through the swatch, a `ValueEditEvent` is dispatched
+    // to update the enclosing `EditableContent`, and the new text is recorded as the edit of `match`.
+    renderColorSwatch(color, match, context) {
+        const editable = this.#propertyData?.editable();
+        const shiftClickMessage = i18nString(UIStrings.shiftClickToChangeColorFormat);
+        const tooltip = editable ? i18nString(UIStrings.openColorPickerS, { PH1: shiftClickMessage }) : '';
+        const swatch = new InlineEditor.ColorSwatch.ColorSwatch(tooltip);
+        swatch.setReadonly(!editable);
+        if (color) {
+            swatch.renderColor(color);
+        }
+        if (this.#propertyData?.editable()) {
+            swatch.slot = 'icon';
+            const propertyData = this.#propertyData;
+            const onColorChanged = () => {
+                void propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
+            };
+            const onColorFormatChanged = (e) => {
+                const text = e.data.color.getAuthoredText() ?? e.data.color.asString();
+                swatch.dispatchEvent(new ValueEditEvent(text));
+                context.recordEdit(match, text);
+                void propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
+            };
+            swatch.addEventListener(InlineEditor.ColorSwatch.ClickEvent.eventName, () => {
+                Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.COLOR);
+            });
+            swatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName, onColorChanged);
+            swatch.addEventListener(InlineEditor.ColorSwatch.ColorFormatChangedEvent.eventName, onColorFormatChanged);
+            const swatchIcon = new ColorSwatchPopoverIcon(propertyData, propertyData.stylesContainer().swatchPopoverHelper(), swatch);
+            swatchIcon.addEventListener("colorchanged" /* ColorSwatchPopoverIconEvents.COLOR_CHANGED */, ev => {
+                const text = ev.data.getAuthoredText() ?? ev.data.asString();
+                swatch.dispatchEvent(new ValueEditEvent(text));
+                context.recordEdit(match, text);
+                swatch.setColor(ev.data);
+            });
+            if (propertyData.property.name === 'color') {
+                void this.#addColorContrastInfo(swatchIcon);
+            }
+        }
+        const { onColor } = context.callbacks;
+        if (onColor) {
+            onColor(color ?? null, match);
+            swatch.addEventListener(InlineEditor.ColorSwatch.ColorChangedEvent.eventName, ev => onColor(ev.data.color, match));
+        }
+        return swatch;
+    }
+    async #addColorContrastInfo(swatchIcon) {
+        const cssModel = this.#stylesContainer.cssModel();
+        const node = this.#stylesContainer.node();
+        if (!cssModel || typeof node?.id === 'undefined') {
+            return;
+        }
+        const contrastInfo = new ColorPicker.ContrastInfo.ContrastInfo(await cssModel.getBackgroundColors(node.id));
+        swatchIcon.setContrastInfo(contrastInfo);
+    }
+}
+const LightDarkColorRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.LightDarkColorMatch);
+// clang-format off
+export class LightDarkColorRenderer extends LightDarkColorRendererBase {
+    // clang-format on
+    #propertyData;
+    #stylesContainer;
+    #matchedStyles;
+    constructor(stylesContainer, matchedStyles, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+        this.#matchedStyles = matchedStyles;
+    }
+    #renderContent(match, light, dark, activeColor) {
+        const lightClasses = classMap({ 'inactive-value': activeColor === match.dark });
+        const darkClasses = classMap({ 'inactive-value': activeColor === match.light });
+        return html `<span>light-dark(<span class=${lightClasses}>${light}</span>, <span class=${darkClasses}>${dark}</span>)</span>`;
+    }
+    render(match, context) {
+        let colorSwatch = null;
+        let activeColor = null;
+        const onBranchColor = (branch) => (newColor) => {
+            // A branch that only has text, i.e. a color-mix(), does not change the color of this swatch.
+            if (colorSwatch && activeColor === branch && newColor && typeof newColor !== 'string') {
+                colorSwatch.setColor(newColor);
+            }
+        };
+        const light = Renderer.render(match.light, context, { onColor: onBranchColor(match.light) });
+        const dark = Renderer.render(match.dark, context, { onColor: onBranchColor(match.dark) });
+        const content = this.#renderContent(match, light, dark);
+        if (context.matchedResult.hasUnresolvedSubstitutions(match.node)) {
+            return content;
+        }
+        const color = Common.Color.parse(context.matchedResult.getComputedTextRange(match.light[0], match.light[match.light.length - 1]));
+        if (!color) {
+            return content;
+        }
+        // Pass an undefined color here to insert a placeholder swatch that will be filled in from the async
+        // applyColorScheme below.
+        colorSwatch =
+            new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(undefined, match, context);
+        const styledContent = until(this.applyColorScheme(match, context, colorSwatch, light, dark, active => {
+            activeColor = active;
+        }), content);
+        return this.#propertyData?.editable() ?
+            html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${styledContent}</devtools-widget>` :
+            html `${colorSwatch}${styledContent}`;
+    }
+    async applyColorScheme(match, context, colorSwatch, light, dark, onActiveColor) {
+        const activeColor = await this.#activeColor(match);
+        if (context.signal?.aborted || !activeColor) {
+            return this.#renderContent(match, light, dark);
+        }
+        onActiveColor(activeColor);
+        const colorText = context.matchedResult.getComputedTextRange(activeColor[0], activeColor[activeColor.length - 1]);
+        const color = colorText && Common.Color.parse(colorText);
+        if (color) {
+            colorSwatch.renderColor(color);
+        }
+        return this.#renderContent(match, light, dark, activeColor);
+    }
+    // Returns the syntax node group corresponding the active color scheme:
+    // If the element has color-scheme set to light or dark, return the respective group.
+    // If the element has color-scheme set to both light and dark, we check the prefers-color-scheme media query.
+    async #activeColor(match) {
+        const activeColorSchemes = this.#matchedStyles.resolveProperty('color-scheme', match.style)
+            ?.parseValue(this.#matchedStyles, new Map())
+            ?.getComputedPropertyValueText()
+            .split(' ') ??
+            [];
+        const hasLight = activeColorSchemes.includes("light" /* SDK.CSSModel.ColorScheme.LIGHT */);
+        const hasDark = activeColorSchemes.includes("dark" /* SDK.CSSModel.ColorScheme.DARK */);
+        if (!hasDark && !hasLight) {
+            return match.light;
+        }
+        if (!hasLight) {
+            return match.dark;
+        }
+        if (!hasDark) {
+            return match.light;
+        }
+        switch (await this.#stylesContainer.cssModel()?.colorScheme()) {
+            case "dark" /* SDK.CSSModel.ColorScheme.DARK */:
+                return match.dark;
+            case "light" /* SDK.CSSModel.ColorScheme.LIGHT */:
+                return match.light;
+            default:
+                return undefined;
+        }
+    }
+}
+const ColorMixRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.ColorMixMatch);
+// clang-format off
+export class ColorMixRenderer extends ColorMixRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #matchedStyles;
+    #computedStyles;
+    #computedStyleExtraFields;
+    #propertyData;
+    constructor(stylesContainer, matchedStyles, computedStyles, computedStyleExtraFields, propertyData) {
+        super();
+        this.#stylesContainer = stylesContainer;
+        this.#matchedStyles = matchedStyles;
+        this.#computedStyles = computedStyles;
+        this.#computedStyleExtraFields = computedStyleExtraFields;
+        this.#propertyData = propertyData;
+    }
+    render(match, context) {
+        const childTracingContexts = context.tracing?.evaluation(match.space.length ? [...match.items, match.space] : match.items, { match, context });
+        const spaceRenderingContext = childTracingContexts?.at(match.items.length)?.renderingContext(context) ?? context;
+        const colors = match.items.map(() => '');
+        const origins = match.items.map(() => new Set());
+        let mixSwatch = null;
+        const items = match.items.map((item, i) => Renderer.render(item, childTracingContexts?.at(i)?.renderingContext(context) ?? context, {
+            onColor: (color, origin) => {
+                origins[i].add(origin);
+                colors[i] = color ? colorToText(color) : '';
+                if (colors[i]) {
+                    mixSwatch?.setColor(i, colors[i]);
+                }
+            },
+        }));
+        const contentChild = html `<span>${this.#propertyData ?
+            getTracingTooltip('color-mix', match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields, context, this.#stylesContainer, this.#propertyData.tooltipIdFactory, this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
+            'color-mix'}(${match.space.length ? html `${Renderer.render(match.space, spaceRenderingContext)}, ` : ''}${items.map((item, i) => html `${i > 0 ? ', ' : ''}${item}`)})</span>`;
+        // Each argument needs exactly one color, which its renderer reported during the render above.
+        if (context.matchedResult.hasUnresolvedSubstitutions(match.node) ||
+            origins.some(itemOrigins => itemOrigins.size !== 1)) {
+            return contentChild;
+        }
+        const space = match.space.map(space => context.matchedResult.getComputedText(space)).join(' ');
+        const itemTexts = match.items.map(item => item.map(node => context.matchedResult.getComputedText(node)).join(' '));
+        const colorMixText = InlineEditor.ColorMixSwatch.serializeColorMix(space, itemTexts);
+        const nodeId = this.#stylesContainer.node()?.id;
+        if (nodeId !== undefined && childTracingContexts) {
+            const evaluation = context.tracing?.applyEvaluation(childTracingContexts, () => {
+                const initialColor = Common.Color.parse('#000');
+                const swatch = new ColorRenderer(this.#stylesContainer, null).renderColorSwatch(initialColor, match, context);
+                const asyncEvalCallback = async () => {
+                    const results = await this.#stylesContainer.cssModel()?.resolveValues(undefined, nodeId, colorMixText);
+                    if (context.signal?.aborted) {
+                        return null;
+                    }
+                    if (results) {
+                        const color = Common.Color.parse(results[0]);
+                        if (color) {
+                            const formattedColor = color.as("hexa" /* Common.Color.Format.HEXA */);
+                            swatch.setColor(formattedColor);
+                            return html `${swatch}<span>${formattedColor.asString()}</span>`;
+                        }
+                    }
+                    return null;
+                };
+                return {
+                    template: html `${swatch}<span>${initialColor.asString()}</span>`,
+                    asyncEvalCallback,
+                };
+            });
+            if (evaluation) {
+                return evaluation;
+            }
+        }
+        if (colors.some(color => !color)) {
+            context.callbacks.onColor?.(null, match);
+            return contentChild;
+        }
+        const swatch = new InlineEditor.ColorMixSwatch.ColorMixSwatch();
+        mixSwatch = swatch;
+        swatch.setColorMix(space, itemTexts);
+        colors.forEach((color, i) => swatch.setColor(i, color));
+        swatch.tabIndex = -1;
+        UI.ARIAUtils.setLabel(swatch, colorMixText);
+        const { onColor } = context.callbacks;
+        if (onColor) {
+            onColor(swatch.getText(), match);
+            swatch.addEventListener(InlineEditor.ColorMixSwatch.ColorMixChangedEvent.eventName, ev => onColor(ev.data.text, match));
+        }
+        if (context.tracing) {
+            return html `${swatch}${contentChild}`;
+        }
+        const tooltipId = getTooltipId(this.#propertyData, 'color-mix');
+        if (!tooltipId) {
+            return html `${swatch}${contentChild}`;
+        }
+        swatch.setAttribute('aria-details', tooltipId);
+        // clang-format off
+        return html `${swatch}${contentChild}<devtools-tooltip
+        id=${tooltipId}
+        variant=rich
+        jslogContext=elements.css-color-mix
+      >${ifExpanded(() => {
+            const color = swatch.mixedColor();
+            if (!color) {
+                return nothing;
+            }
+            const rgb = color.as("hex" /* Common.Color.Format.HEX */);
+            return html `${rgb.isGamutClipped() ? color.asString() : rgb.asString()}`;
+        })}</devtools-tooltip>`;
+        // clang-format on
+    }
+}
+const ContrastColorRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.ContrastColorMatch);
+// clang-format off
+export class ContrastColorRenderer extends ContrastColorRendererBase {
+    // clang-format on
+    #propertyData;
+    #stylesContainer;
+    constructor(stylesContainer, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match, context) {
+        const content = html `<span>contrast-color(${Renderer.render(match.color, context)})</span>`;
+        if (context.matchedResult.hasUnresolvedSubstitutions(match.node)) {
+            return content;
+        }
+        const colorText = context.matchedResult.getComputedText(match.node);
+        const fakeSpan = document.body.appendChild(document.createElement('span'));
+        fakeSpan.style.color = colorText;
+        const resolvedColorText = window.getComputedStyle(fakeSpan).color;
+        fakeSpan.remove();
+        const color = Common.Color.parse(resolvedColorText);
+        if (!color) {
+            return content;
+        }
+        const colorSwatch = new ColorRenderer(this.#stylesContainer, this.#propertyData).renderColorSwatch(color, match, context);
+        return this.#propertyData?.editable() ?
+            html `<devtools-widget ${widget(EditableContent)}>${colorSwatch}${content}</devtools-widget>` :
+            html `${colorSwatch}${content}`;
+    }
+}
+const AngleRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.AngleMatch);
+// clang-format off
+export class AngleRenderer extends AngleRendererBase {
+    // clang-format on
+    #propertyData;
+    constructor(propertyData) {
+        super();
+        this.#propertyData = propertyData;
+    }
+    render(match, context) {
+        const angleText = match.text;
+        if (!this.#propertyData?.editable()) {
+            return html `${angleText}`;
+        }
+        // TODO(crbug.com/407750607): Render <devtools-css-angle> as a Lit template.
+        const cssAngle = new InlineEditor.CSSAngle.CSSAngle();
+        cssAngle.slot = 'icon';
+        cssAngle.setAttribute('jslog', `${VisualLogging.showStyleEditor().track({ click: true }).context('css-angle')}`);
+        cssAngle.data = {
+            angleText,
+            containingPane: this.#propertyData.stylesContainer().element.enclosingNodeOrSelfWithClass('style-panes-wrapper'),
+        };
+        const propertyData = this.#propertyData;
+        cssAngle.addEventListener('popovertoggled', ({ data }) => {
+            const section = propertyData.section();
+            if (!section) {
+                return;
+            }
+            if (data.open) {
+                propertyData.stylesContainer().hideAllPopovers();
+                propertyData.stylesContainer().activeCSSAngle = cssAngle;
+                Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ANGLE);
+            }
+            section.element.classList.toggle('has-open-popover', data.open);
+            propertyData.stylesContainer().setEditingStyle(data.open);
+            // Commit the value as a major change after the angle popover is closed.
+            if (!data.open) {
+                void propertyData.applyStyleText(propertyData.renderedPropertyText(), true);
+            }
+        });
+        // Use the containing color or linear-gradient as the angle editor background. A color is always nearer than a
+        // gradient.
+        const container = context.findParent(match.node, SDK.CSSPropertyParserMatchers.ColorMatch) ??
+            context.findParent(match.node, SDK.CSSPropertyParserMatchers.LinearGradientMatch);
+        const backgroundNode = container && !context.matchedResult.hasUnresolvedSubstitutions(container.node) ? container.node : null;
+        if (backgroundNode) {
+            cssAngle.updateProperty(context.matchedResult.getComputedText(backgroundNode));
+        }
+        cssAngle.addEventListener('valuechanged', async ({ data }) => {
+            cssAngle.dispatchEvent(new ValueEditEvent(data.value));
+            context.recordEdit(match, data.value);
+            if (backgroundNode) {
+                cssAngle.updateProperty(context.matchedResult.getComputedText(backgroundNode, m => m === match ? data.value : null));
+            }
+            const angle = InlineEditor.CSSAngleUtils.parseText(data.value);
+            if (angle) {
+                context.callbacks.onAngle?.(angle);
+            }
+            await propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
+        });
+        cssAngle.addEventListener('unitchanged', ({ data }) => {
+            cssAngle.dispatchEvent(new ValueEditEvent(data.value));
+            context.recordEdit(match, data.value);
+        });
+        return html `<devtools-widget ${widget(EditableContent)}>${cssAngle}${angleText}</devtools-widget>`;
+    }
+}
+const LinkableNameRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.LinkableNameMatch);
+// clang-format off
+export class LinkableNameRenderer extends LinkableNameRendererBase {
+    // clang-format on
+    #matchedStyles;
+    #stylesContainer;
+    constructor(matchedStyles, stylesContainer) {
+        super();
+        this.#matchedStyles = matchedStyles;
+        this.#stylesContainer = stylesContainer;
+    }
+    #getLinkData(match) {
+        switch (match.propertyName) {
+            case "animation" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION */:
+            case "animation-name" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION_NAME */:
+                return {
+                    jslogContext: 'css-animation-name',
+                    metric: Host.UserMetrics.SwatchType.ANIMATION_NAME_LINK,
+                    ruleBlock: '@keyframes',
+                    isDefined: Boolean(this.#matchedStyles.keyframes().find(kf => kf.name().text === match.text)),
+                };
+            case "font-palette" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.FONT_PALETTE */:
+                return {
+                    jslogContext: 'css-font-palette',
+                    metric: null,
+                    ruleBlock: '', // Not used
+                    isDefined: Boolean(this.#matchedStyles.atRules().find(ar => ar.type() === 'font-palette-values' &&
+                        ar.name()?.text === match.text)),
+                };
+            case "list-style" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.LIST_STYLE */:
+            case "list-style-type" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.LIST_STYLE_TYPE */:
+                return {
+                    jslogContext: 'css-list-style-type',
+                    metric: null,
+                    ruleBlock: '', // Not used
+                    isDefined: Boolean(this.#matchedStyles.atRules().find(ar => ar.type() === 'counter-style' &&
+                        ar.name()?.text === match.text)),
+                };
+            case "position-try" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.POSITION_TRY */:
+            case "position-try-fallbacks" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.POSITION_TRY_FALLBACKS */:
+                return {
+                    jslogContext: 'css-position-try',
+                    metric: Host.UserMetrics.SwatchType.POSITION_TRY_LINK,
+                    ruleBlock: '@position-try',
+                    isDefined: Boolean(this.#matchedStyles.positionTryRules().find(pt => pt.name().text === match.text)),
+                };
+        }
+    }
+    render(match) {
+        const { metric, jslogContext, ruleBlock, isDefined } = this.#getLinkData(match);
+        // clang-format off
+        const swatch = html `<devtools-link-swatch .data=${{
+            text: match.text,
+            tooltip: isDefined ? undefined : { title: i18nString(UIStrings.sIsNotDefined, { PH1: match.text }) },
+            isDefined,
+            onLinkActivate: () => {
+                metric && Host.userMetrics.swatchActivated(metric);
+                if (match.propertyName === "font-palette" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.FONT_PALETTE */) {
+                    this.#stylesContainer.jumpToFontPaletteDefinition(match.text);
+                }
+                else if (match.propertyName === "list-style" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.LIST_STYLE */ ||
+                    match.propertyName === "list-style-type" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.LIST_STYLE_TYPE */) {
+                    this.#stylesContainer.jumpToCounterStyleDefinition(match.text);
+                }
+                else {
+                    this.#stylesContainer.jumpToSectionBlock(`${ruleBlock} ${match.text}`);
+                }
+            },
+            jslogContext,
+        }}></devtools-link-swatch>`;
+        if (match.propertyName === "animation" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION */ ||
+            match.propertyName === "animation-name" /* SDK.CSSPropertyParserMatchers.LinkableNameProperties.ANIMATION_NAME */) {
+            const node = this.#stylesContainer.node();
+            const animationModel = node?.domModel().target().model(SDK.AnimationModel.AnimationModel);
+            const icon = node && animationModel ?
+                until(animationModel.getAnimationGroupForAnimation(match.text, node.id).then(maybeAnimationGroup => maybeAnimationGroup ? html `<devtools-icon
+                  class="open-in-animations-panel"
+                  name="animation"
+                  jslog=${VisualLogging.link('open-in-animations-panel').track({ click: true })}
+                  role="button"
+                  title=${i18nString(UIStrings.jumpToAnimationsPanel)}
+                  @mouseup=${(ev) => {
+                    ev.consume(true);
+                    void Common.Revealer.reveal(maybeAnimationGroup);
+                }}></devtools-icon>` : nothing)) :
+                nothing;
+            return html `<span>${icon}${swatch}</span>`;
+        }
+        // clang-format on
+        return swatch;
+    }
+}
+const BezierRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.BezierMatch);
+// clang-format off
+export class BezierRenderer extends BezierRendererBase {
+    // clang-format on
+    #propertyData;
+    constructor(propertyData) {
+        super();
+        this.#propertyData = propertyData;
+    }
+    render(match, context) {
+        const nodes = match.node.name === 'CallExpression' ? Renderer.render(ASTUtils.children(match.node), context) : match.text;
+        if (!this.#propertyData?.editable() ||
+            !InlineEditor.AnimationTimingModel.AnimationTimingModel.parse(context.matchedResult.getComputedText(match.node))) {
+            return html `${nodes}`;
+        }
+        const swatchPopoverHelper = this.#propertyData.stylesContainer().swatchPopoverHelper();
+        const icon = createIcon('bezier-curve-filled', 'bezier-swatch-icon');
+        icon.slot = 'icon';
+        icon.setAttribute('jslog', `${VisualLogging.showStyleEditor('bezier')}`);
+        icon.tabIndex = -1;
+        icon.addEventListener('click', () => {
+            Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.ANIMATION_TIMING);
+        });
+        new BezierPopoverIcon({ propertyData: this.#propertyData, swatchPopoverHelper, swatch: icon, match, context });
+        return html `<devtools-widget class="bezier-icon-and-text" ${widget(EditableContent)}>${icon}${nodes}</devtools-widget>`;
+    }
+}
+const AutoBaseRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.AutoBaseMatch);
+// clang-format off
+export class AutoBaseRenderer extends AutoBaseRendererBase {
+    #computedStyleExtraFields;
+    // clang-format on
+    constructor(computedStyle, computedStyleExtraFields) {
+        super();
+        this.#computedStyleExtraFields = computedStyleExtraFields;
+    }
+    render(match, context) {
+        const auto = Renderer.render(match.auto, context);
+        const base = Renderer.render(match.base, context);
+        // TODO(crbug.com/475522248): Consider cases with nested elements which
+        // support base appearance and ensure the logic matches StyleAdjuster in blink.
+        const isAppearanceBase = Boolean(this.#computedStyleExtraFields?.isAppearanceBase);
+        // clang-format off
+        return html `<span>-internal-auto-base(<span class=${classMap({ 'inactive-value': isAppearanceBase })}>${auto}</span>,
+        <span class=${classMap({ 'inactive-value': !isAppearanceBase })}>${base}</span>)</span>`;
+        // clang-format on
+    }
+}
+export var ShadowPropertyType;
+(function (ShadowPropertyType) {
+    ShadowPropertyType["X"] = "x";
+    ShadowPropertyType["Y"] = "y";
+    ShadowPropertyType["SPREAD"] = "spread";
+    ShadowPropertyType["BLUR"] = "blur";
+    ShadowPropertyType["INSET"] = "inset";
+    ShadowPropertyType["COLOR"] = "color";
+})(ShadowPropertyType || (ShadowPropertyType = {}));
+/**
+ * The shadow model is an abstraction over the various shadow properties on the one hand and the order they were defined
+ * in on the other, so that modifications through the shadow editor can retain the property order in the authored text.
+ * The model also looks through var()s by keeping a mapping between individual properties and any var()s they are coming
+ * from, replacing the var() functions as needed with concrete values when edited.
+ **/
+export class ShadowModel {
+    #properties;
+    #shadowType;
+    #context;
+    constructor(shadowType, properties, context) {
+        this.#shadowType = shadowType;
+        this.#properties = properties;
+        this.#context = context;
+    }
+    isBoxShadow() {
+        return this.#shadowType === "boxShadow" /* SDK.CSSPropertyParserMatchers.ShadowType.BOX_SHADOW */;
+    }
+    inset() {
+        return Boolean(this.#properties.find(property => property.propertyType === "inset" /* ShadowPropertyType.INSET */));
+    }
+    #length(lengthType) {
+        return this.#properties.find((property) => property.propertyType === lengthType)
+            ?.length ??
+            InlineEditor.CSSShadowEditor.CSSLength.zero();
+    }
+    offsetX() {
+        return this.#length("x" /* ShadowPropertyType.X */);
+    }
+    offsetY() {
+        return this.#length("y" /* ShadowPropertyType.Y */);
+    }
+    blurRadius() {
+        return this.#length("blur" /* ShadowPropertyType.BLUR */);
+    }
+    spreadRadius() {
+        return this.#length("spread" /* ShadowPropertyType.SPREAD */);
+    }
+    #needsExpansion(property) {
+        return Boolean(property.expansionContext && property.source);
+    }
+    #expandPropertyIfNeeded(property) {
+        if (this.#needsExpansion(property)) {
+            // Rendering prefers `source` if present. It's sufficient to clear it in order to switch rendering to render the
+            // individual properties directly.
+            const source = property.source;
+            this.#properties.filter(property => property.source === source).forEach(property => {
+                property.source = null;
+            });
+        }
+    }
+    #expandOrGetProperty(propertyType) {
+        const index = this.#properties.findIndex(property => property.propertyType === propertyType);
+        const property = index >= 0 ? this.#properties[index] : undefined;
+        property && this.#expandPropertyIfNeeded(property);
+        return { property, index };
+    }
+    setInset(inset) {
+        if (!this.isBoxShadow()) {
+            return;
+        }
+        const { property, index } = this.#expandOrGetProperty("inset" /* ShadowPropertyType.INSET */);
+        if (property) {
+            // For `inset`, remove the entry if value is false, otherwise don't touch it.
+            if (!inset) {
+                this.#properties.splice(index, 1);
+            }
+        }
+        else {
+            this.#properties.unshift({ value: 'inset', source: null, expansionContext: null, propertyType: "inset" /* ShadowPropertyType.INSET */ });
+        }
+    }
+    #setLength(value, propertyType) {
+        const { property } = this.#expandOrGetProperty(propertyType);
+        if (property) {
+            property.value = value.asCSSText();
+            property.length = value;
+            property.source = null;
+        }
+        else {
+            // Lengths are ordered X, Y, Blur, Spread, with the latter two being optional. When inserting an optional property
+            // we need to insert it after Y or after Blur, depending on what's being inserted and which properties are
+            // present.
+            const insertionIdx = 1 +
+                this.#properties.findLastIndex(property => property.propertyType === "y" /* ShadowPropertyType.Y */ ||
+                    (propertyType === "spread" /* ShadowPropertyType.SPREAD */ && property.propertyType === "blur" /* ShadowPropertyType.BLUR */));
+            if (insertionIdx > 0 && insertionIdx < this.#properties.length &&
+                this.#needsExpansion(this.#properties[insertionIdx]) &&
+                this.#properties[insertionIdx - 1].source === this.#properties[insertionIdx].source) {
+                // This prevents the edge case where insertion after the last length would break up a group of values that
+                // require expansion.
+                this.#expandPropertyIfNeeded(this.#properties[insertionIdx]);
+            }
+            this.#properties.splice(insertionIdx, 0, { value: value.asCSSText(), length: value, source: null, expansionContext: null, propertyType });
+        }
+    }
+    setOffsetX(value) {
+        this.#setLength(value, "x" /* ShadowPropertyType.X */);
+    }
+    setOffsetY(value) {
+        this.#setLength(value, "y" /* ShadowPropertyType.Y */);
+    }
+    setBlurRadius(value) {
+        this.#setLength(value, "blur" /* ShadowPropertyType.BLUR */);
+    }
+    setSpreadRadius(value) {
+        if (this.isBoxShadow()) {
+            this.#setLength(value, "spread" /* ShadowPropertyType.SPREAD */);
+        }
+    }
+    // What the shadow consists of, in the order it is rendered in: the text of properties that were set through the
+    // model, and the nodes of everything else together with the context to render and read them in.
+    #parts() {
+        const parts = [];
+        let previousSource = null;
+        for (const property of this.#properties) {
+            if (!property.source || property.source !== previousSource) {
+                // If `source` is present on the property that means it came from a var() and we'll use that to render.
+                if (property.source) {
+                    parts.push({ node: property.source, context: this.#context });
+                }
+                else if (typeof property.value === 'string') {
+                    parts.push(property.value);
+                }
+                else {
+                    parts.push({ node: property.value, context: property.expansionContext ?? this.#context });
+                }
+            }
+            previousSource = property.source;
+        }
+        return parts;
+    }
+    renderContents() {
+        const parts = [];
+        for (const part of this.#parts()) {
+            if (parts.length > 0) {
+                parts.push(' ');
+            }
+            parts.push(typeof part === 'string' ? part : Renderer.render(part.node, part.context));
+        }
+        return html `${parts}`;
+    }
+    // The text of the shadow as `renderContents` renders it, including the changes that renderers recorded for its parts.
+    text() {
+        const texts = this.#parts().map(part => {
+            if (typeof part === 'string') {
+                return part;
+            }
+            const { node, context } = part;
+            return context.edits?.textRange(node, node) ?? context.ast.text(node);
+        });
+        return texts.join(' ');
+    }
+}
+const SHADOW_WIDGET_DEFAULT_VIEW = (input, _output, target) => {
+    // clang-format off
+    render(html `<css-shadow-swatch
+    role="button"
+    .cssShadowModel=${input.model}
+    title=${i18nString(UIStrings.openShadowEditor)}
+    jslog=${VisualLogging.showStyleEditor('css-shadow').track({ click: true })}
+    @click=${function (event) {
+        event.consume(true);
+        input.showPopover(this);
+    }}
+    @keydown=${function (event) {
+        if (!event.isComposing && Platform.KeyboardUtilities.isEnterOrSpaceKey(event)) {
+            event.consume(true);
+            input.showPopover(this);
+        }
+    }}
+    @mousedown=${(event) => event.consume()}
+  ></css-shadow-swatch>${input.model.renderContents()}`, target);
+    // clang-format on
+};
+class ShadowWidget extends UI.Widget.Widget {
+    #view;
+    #model;
+    #propertyData;
+    #popoverHelper;
+    constructor(element, view = SHADOW_WIDGET_DEFAULT_VIEW) {
+        super(element);
+        this.element.classList.remove('widget');
+        this.#view = view;
+    }
+    set model(model) {
+        if (this.#model === model) {
+            return;
+        }
+        this.#model = model;
+        this.performUpdate();
+    }
+    set propertyData(propertyData) {
+        if (this.#propertyData === propertyData) {
+            return;
+        }
+        this.#propertyData = propertyData;
+        this.#popoverHelper =
+            new ShadowSwatchPopoverHelper(propertyData, propertyData.stylesContainer().swatchPopoverHelper());
+        this.#popoverHelper.addEventListener("shadowChanged" /* ShadowEvents.SHADOW_CHANGED */, () => {
+            this.performUpdate();
+            void propertyData.applyStyleText(propertyData.renderedPropertyText(), false);
+        });
+        this.performUpdate();
+    }
+    performUpdate() {
+        if (!this.#model || !this.#popoverHelper) {
+            return;
+        }
+        const popoverHelper = this.#popoverHelper;
+        this.#view({
+            model: this.#model,
+            showPopover: swatch => {
+                Host.userMetrics.swatchActivated(Host.UserMetrics.SwatchType.SHADOW);
+                popoverHelper.showPopover(swatch);
+            },
+        }, undefined, this.contentElement);
+    }
+}
+const ShadowRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.ShadowMatch);
+// clang-format off
+export class ShadowRenderer extends ShadowRendererBase {
+    #propertyData;
+    // clang-format on
+    constructor(propertyData) {
+        super();
+        this.#propertyData = propertyData;
+    }
+    shadowModel(shadow, shadowType, context) {
+        const properties = [];
+        const missingLengths = ["spread" /* ShadowPropertyType.SPREAD */, "blur" /* ShadowPropertyType.BLUR */, "y" /* ShadowPropertyType.Y */, "x" /* ShadowPropertyType.X */];
+        let stillAcceptsLengths = true;
+        // We're parsing the individual shadow properties into an array here retaining the ordering. This also looks through
+        // var() functions by re-parsing the variable values on the fly. For properties coming from a var() we're keeping
+        // track of their origin to allow for adhoc expansion when one of those properties is edited.
+        const queue = shadow.map(value => ({ value, source: value, match: context.matchedResult.getMatch(value), expansionContext: null }));
+        for (let item = queue.shift(); item; item = queue.shift()) {
+            const { value, source, match, expansionContext } = item;
+            const text = (expansionContext ?? context).ast.text(value);
+            if (value.name === 'NumberLiteral') {
+                if (!stillAcceptsLengths) {
+                    return null;
+                }
+                const propertyType = missingLengths.pop();
+                if (propertyType === undefined ||
+                    (propertyType === "spread" /* ShadowPropertyType.SPREAD */ &&
+                        shadowType === "textShadow" /* SDK.CSSPropertyParserMatchers.ShadowType.TEXT_SHADOW */)) {
+                    return null;
+                }
+                const length = InlineEditor.CSSShadowEditor.CSSLength.parse(text);
+                if (!length) {
+                    return null;
+                }
+                properties.push({ value, source, length, propertyType, expansionContext });
+            }
+            else if (match instanceof SDK.CSSPropertyParserMatchers.VariableMatch) {
+                // This doesn't come from any computed text, so we can rely on context here
+                const computedValue = context.matchedResult.getComputedText(value);
+                const computedValueAst = SDK.CSSPropertyParser.tokenizeDeclaration('--property', computedValue);
+                if (!computedValueAst) {
+                    return null;
+                }
+                const matches = SDK.CSSPropertyParser.BottomUpTreeMatching.walkExcludingSuccessors(computedValueAst, [new SDK.CSSPropertyParserMatchers.ColorMatcher()]);
+                if (matches.hasUnresolvedSubstitutions(matches.ast.tree)) {
+                    return null;
+                }
+                // Once the var() is replaced with its expansion, the nodes of the expansion are rendered by the renderers, which
+                // record their changes in the tracking of the expansion.
+                const trackedContext = new RenderingContext(computedValueAst, null, context.renderers, matches, undefined, undefined, undefined, new ValueUpdateTracking(computedValueAst));
+                queue.unshift(...ASTUtils.siblings(ASTUtils.declValue(matches.ast.tree)).map(matchedNode => ({
+                    value: matchedNode,
+                    source: value,
+                    match: matches.getMatch(matchedNode),
+                    expansionContext: trackedContext,
+                })));
+            }
+            else {
+                // The length properties must come in one block, so if there were any lengths before, followed by a non-length
+                // property, we will not allow any future lengths.
+                stillAcceptsLengths = missingLengths.length === 4;
+                if (value.name === 'ValueName' && text.toLowerCase() === 'inset') {
+                    if (shadowType === "textShadow" /* SDK.CSSPropertyParserMatchers.ShadowType.TEXT_SHADOW */ ||
+                        properties.find(({ propertyType }) => propertyType === "inset" /* ShadowPropertyType.INSET */)) {
+                        return null;
+                    }
+                    properties.push({ value, source, propertyType: "inset" /* ShadowPropertyType.INSET */, expansionContext });
+                }
+                else if (match instanceof SDK.CSSPropertyParserMatchers.ColorMatch ||
+                    match instanceof SDK.CSSPropertyParserMatchers.ColorMixMatch ||
+                    match instanceof SDK.CSSPropertyParserMatchers.ContrastColorMatch) {
+                    if (properties.find(({ propertyType }) => propertyType === "color" /* ShadowPropertyType.COLOR */)) {
+                        return null;
+                    }
+                    properties.push({ value, source, propertyType: "color" /* ShadowPropertyType.COLOR */, expansionContext });
+                }
+                else if (value.name !== 'Comment' && value.name !== 'Important') {
+                    return null;
+                }
+            }
+        }
+        if (missingLengths.length > 2) {
+            // X and Y are mandatory
+            return null;
+        }
+        return new ShadowModel(shadowType, properties, context);
+    }
+    render(match, context) {
+        const shadows = ASTUtils.split(ASTUtils.siblings(ASTUtils.declValue(match.node)));
+        const result = [];
+        // The text of the whole value is put together from the shadows below, so the changes that renderers make to their
+        // parts need to be recorded in a tracking of their own to not be hidden by it.
+        const nestedEdits = new ValueUpdateTracking(context.ast);
+        const nestedContext = new RenderingContext(context.ast, context.property, context.renderers, context.matchedResult, context.options, context.tracing, context.signal, nestedEdits);
+        // Reads the text of each shadow when it is needed, since the user can change it with the shadow editor.
+        const texts = [];
+        for (const shadow of shadows) {
+            const model = this.shadowModel(shadow, match.shadowType, nestedContext);
+            const isImportant = shadow.find(node => node.name === 'Important');
+            if (shadow !== shadows[0]) {
+                result.push(document.createTextNode(', '));
+            }
+            if (!model || !this.#propertyData?.editable()) {
+                result.push(Renderer.render(shadow, nestedContext));
+                texts.push(() => nestedEdits.textRange(...ASTUtils.range(shadow)));
+                continue;
+            }
+            result.push(html `<devtools-widget ${widget(ShadowWidget, { model, propertyData: this.#propertyData })}></devtools-widget>`);
+            texts.push(() => isImportant ? `${model.text()} ${nestedEdits.textRange(isImportant, isImportant)}` : model.text());
+            if (isImportant) {
+                result.push(document.createTextNode(' '), Renderer.render(isImportant, nestedContext));
+            }
+        }
+        context.recordEdit(match, () => texts.map(text => text()).join(', '));
+        return html `${result}`;
+    }
+}
+const GridTemplateRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.GridTemplateMatch);
+// clang-format off
+export class GridTemplateRenderer extends GridTemplateRendererBase {
+    // clang-format on
+    render(match, context) {
+        if (match.lines.length <= 1) {
+            return Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
+        }
+        const indent = Common.Settings.Settings.instance().resolve(SDK.SDKSettings.textEditorIndentSettingDescriptor).get();
+        return html `${match.lines.map(line => {
+            const lines = Renderer.render(line, context);
+            return html `<br><span class="styles-clipboard-only">${indent.repeat(2)}</span>${lines}`;
+        })}`;
+    }
+}
+export const SHORTHANDS_FOR_PERCENTAGES = new Set([
+    'inset',
+    'inset-block',
+    'inset-inline',
+    'margin',
+    'margin-block',
+    'margin-inline',
+    'padding',
+    'padding-block',
+    'padding-inline',
+]);
+async function resolveValues(stylesContainer, propertyName, match, context, ...values) {
+    // We want to resolve values against the original property we're tracing and not the property we're substituting,
+    // so try to look up the original name.
+    propertyName = context.tracing?.propertyName ?? context.matchedResult.ast.propertyName ?? propertyName;
+    if (SHORTHANDS_FOR_PERCENTAGES.has(propertyName) &&
+        (context.tracing?.expandPercentagesInShorthands ?? context.matchedResult.getLonghandValuesCount() > 1)) {
+        propertyName = context.getComputedLonghandName(match.node) ?? propertyName;
+    }
+    const nodeId = stylesContainer.node()?.id;
+    if (nodeId === undefined) {
+        return null;
+    }
+    return (await stylesContainer.cssModel()?.resolveValues(propertyName, nodeId, ...values)) ??
+        (await stylesContainer.cssModel()?.resolveValues(undefined, nodeId, ...values));
+}
+const LengthRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.LengthMatch);
+// clang-format off
+export class LengthRenderer extends LengthRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #propertyData;
+    #propertyName;
+    constructor(stylesContainer, propertyName, propertyData) {
+        super();
+        this.#stylesContainer = stylesContainer;
+        this.#propertyData = propertyData;
+        this.#propertyName = propertyName;
+    }
+    render(match, context) {
+        const template = html `${match.text}`;
+        const evaluation = context.tracing?.applyEvaluation([], () => ({
+            template,
+            asyncEvalCallback: () => this.getTooltipValue(match, context),
+        }));
+        const tooltipId = getTooltipId(this.#propertyData, 'length');
+        if (evaluation || !tooltipId) {
+            return html `<span tabindex=-1>${evaluation ?? template}</span>`;
+        }
+        // clang-format off
+        return html `<span tabindex=-1 aria-details=${tooltipId}>${template}</span><devtools-tooltip
+      variant=rich
+      id=${tooltipId}
+      jslogContext=length-popover
+    >${ifExpanded(async () => (await this.getTooltipValue(match, context)) ?? template)}</devtools-tooltip>`;
+        // clang-format on
+    }
+    async getTooltipValue(match, context) {
+        const pixelValue = (await resolveValues(this.#stylesContainer, this.#propertyName, match, context, match.text))?.[0];
+        if (context.signal?.aborted || !pixelValue || pixelValue === match.text) {
+            return null;
+        }
+        return html `${pixelValue}`;
+    }
+}
+const BaseFunctionRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.BaseFunctionMatch);
+// clang-format off
+export class BaseFunctionRenderer extends BaseFunctionRendererBase {
+    // clang-format on
+    #stylesContainer;
+    #matchedStyles;
+    #computedStyles;
+    #computedStyleExtraFields;
+    #propertyData;
+    #propertyName;
+    constructor(stylesContainer, matchedStyles, computedStyles, computedStyleExtraFields, propertyName, propertyData) {
+        super();
+        this.#matchedStyles = matchedStyles;
+        this.#computedStyles = computedStyles;
+        this.#computedStyleExtraFields = computedStyleExtraFields;
+        this.#stylesContainer = stylesContainer;
+        this.#propertyData = propertyData;
+        this.#propertyName = propertyName;
+    }
+    #renderArgs(renderedArgs, activeArgs) {
+        return html `${renderedArgs.map((arg, idx) => {
+            const classes = classMap({ 'inactive-value': activeArgs?.[idx] === false });
+            return html `${idx === 0 ? nothing : ', '}<span class=${classes}>${arg}</span>`;
+        })}`;
+    }
+    render(match, context) {
+        const childTracingContexts = context.tracing?.evaluation(match.args, { match, context });
+        const renderedArgs = match.args.map((arg, idx) => Renderer.render(arg, childTracingContexts ? childTracingContexts[idx].renderingContext(context) : context));
+        const func = this.#propertyData ?
+            getTracingTooltip(match.func, match.node, this.#matchedStyles, this.#computedStyles, this.#computedStyleExtraFields, context, this.#stylesContainer, this.#propertyData.tooltipIdFactory, this.#propertyData.property, this.#propertyData.parentShorthand()?.property.name) :
+            match.func;
+        const args = this.#renderArgs(renderedArgs);
+        if (childTracingContexts) {
+            const template = html `${func}(${args})`;
+            const evaluation = context.tracing?.applyEvaluation(childTracingContexts, () => ({ template, asyncEvalCallback: () => this.applyEvaluation(match, context) }));
+            if (evaluation) {
+                return html `<span>${evaluation}</span>`;
+            }
+        }
+        else if (match instanceof SDK.CSSPropertyParserMatchers.MathFunctionMatch && !match.isArithmeticFunctionCall()) {
+            return html `<span>${func}(${until(this.applyMathFunction(renderedArgs, match, context), args)})</span>`;
+        }
+        return html `<span>${func}(${args})</span>`;
+    }
+    async applyEvaluation(match, context) {
+        const value = context.matchedResult.getComputedText(match.node, match => {
+            if (match instanceof SDK.CSSPropertyParserMatchers.RelativeColorChannelMatch) {
+                const relativeColor = context.findParent(match.node, SDK.CSSPropertyParserMatchers.ColorMatch)?.relativeColor ?? null;
+                return (relativeColor && match.getColorChannelValue(relativeColor)?.toFixed(3)) ?? null;
+            }
+            return null;
+        });
+        const evaled = await resolveValues(this.#stylesContainer, this.#propertyName, match, context, value);
+        if (context.signal?.aborted || !evaled?.[0] || evaled[0] === value) {
+            return null;
+        }
+        return html `${evaled[0]}`;
+    }
+    async applyMathFunction(renderedArgs, match, context) {
+        // To understand which argument was selected by the function, we evaluate the function as well as all the arguments
+        // and compare the function result to the values of all its arguments. Evaluating the arguments eliminates nested
+        // function calls and normalizes all units to px.
+        const values = match.args.map(arg => {
+            const text = context.matchedResult.getComputedTextRange(arg[0], arg[arg.length - 1]);
+            // We wrap each argument in calc() so it becomes a valid standalone CSS value.
+            // Standalone arithmetic expressions like `48px - 40px` are syntax errors in the CSS grammar unless wrapped in calc().
+            // Without this wrapper, the browser's resolveValues() CDP command fails to parse and evaluate them.
+            return `calc(${text})`;
+        });
+        values.unshift(context.matchedResult.getComputedText(match.node));
+        const evaledArgs = await resolveValues(this.#stylesContainer, this.#propertyName, match, context, ...values);
+        const functionResult = evaledArgs?.shift();
+        if (context.signal?.aborted || !evaledArgs || !functionResult) {
+            return this.#renderArgs(renderedArgs);
+        }
+        return this.#renderArgs(renderedArgs, evaledArgs.map(evaledArg => evaledArg === functionResult));
+    }
+}
+export class MathFunctionRenderer extends BaseFunctionRenderer {
+    matchType = SDK.CSSPropertyParserMatchers.MathFunctionMatch;
+}
+export class CustomFunctionRenderer extends BaseFunctionRenderer {
+    matchType = SDK.CSSPropertyParserMatchers.CustomFunctionMatch;
+}
+const AnchorFunctionRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.AnchorFunctionMatch);
+// clang-format off
+export class AnchorFunctionRenderer extends AnchorFunctionRendererBase {
+    // clang-format on
+    #stylesContainer;
+    static async decorateAnchorForAnchorLink(stylesContainer, { identifier, needsSpace }) {
+        const anchorNode = await stylesContainer.node()?.getAnchorBySpecifier(identifier) ?? undefined;
+        if (!identifier && !anchorNode) {
+            return nothing;
+        }
+        const onLinkActivate = () => {
+            if (!anchorNode) {
+                return;
+            }
+            void Common.Revealer.reveal(anchorNode, false);
+        };
+        const handleIconClick = (ev) => {
+            ev.stopPropagation();
+            onLinkActivate();
+        };
+        const onMouseEnter = () => {
+            anchorNode?.highlight();
+        };
+        const onMouseLeave = () => {
+            SDK.OverlayModel.OverlayModel.hideDOMNodeHighlight(SDK.TargetManager.TargetManager.instance());
+        };
+        if (identifier) {
+            // clang-format off
+            return html `<devtools-link-swatch
+        @mouseenter=${onMouseEnter}
+        @mouseleave=${onMouseLeave}
+        .data=${{
+                text: identifier,
+                tooltip: anchorNode ? undefined : { title: i18nString(UIStrings.sIsNotDefined, { PH1: identifier }) },
+                isDefined: Boolean(anchorNode),
+                jslogContext: 'anchor-link',
+                onLinkActivate,
+            }}
+      ></devtools-link-swatch>${needsSpace ? ' ' : nothing}`;
+            // clang-format on
+        }
+        // clang-format off
+        return html `<devtools-icon
+      role='button'
+      title=${i18nString(UIStrings.jumpToAnchorNode)}
+      class='icon-link'
+      name='open-externally'
+      jslog=${VisualLogging.action('jump-to-anchor-node').track({ click: true })}
+      @mouseenter=${onMouseEnter}
+      @mouseleave=${onMouseLeave}
+      @mousedown=${(ev) => ev.stopPropagation()}
+      @click=${handleIconClick}
+    ></devtools-icon>${needsSpace ? ' ' : nothing}`;
+        // clang-format on
+    }
+    constructor(stylesContainer) {
+        super();
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match, context) {
+        if (match.node.name === 'VariableName') {
+            // Link an anchor double-dashed ident to its matching anchor element.
+            return html `<span>${until(AnchorFunctionRenderer.decorateAnchorForAnchorLink(this.#stylesContainer, { identifier: match.text }), match.text)}</span>`;
+        }
+        // The matcher passes a 'CallExpression' node with a functionName
+        // ('anchor' or 'anchor-size') if the arguments need to have an implicit
+        // anchor link swatch rendered.
+        const args = ASTUtils.children(match.node.getChild('ArgList'));
+        const remainingArgs = args.splice(1);
+        return html `<span>${match.functionName}(${until(AnchorFunctionRenderer.decorateAnchorForAnchorLink(this.#stylesContainer, { needsSpace: remainingArgs.length > 1 }))}${Renderer.render(remainingArgs, context)}</span>`;
+    }
+}
+const PositionAnchorRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.PositionAnchorMatch);
+// clang-format off
+export class PositionAnchorRenderer extends PositionAnchorRendererBase {
+    #stylesContainer;
+    // clang-format on
+    constructor(stylesContainer) {
+        super();
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match) {
+        return html `<span>${until(AnchorFunctionRenderer.decorateAnchorForAnchorLink(this.#stylesContainer, { identifier: match.text }), match.text)}</span>`;
+    }
+}
+function findSiblingProperty(stylesContainer, propertyData, propertyName) {
+    const resolvedProperty = propertyData.matchedStyles().resolveProperty(propertyName, propertyData.property.ownerStyle);
+    const activeSection = propertyData.section();
+    if (resolvedProperty) {
+        const allSections = stylesContainer.allSections();
+        const sections = !allSections.includes(activeSection) ? [activeSection, ...allSections] : allSections;
+        for (const section of sections) {
+            const found = section.findProperty(resolvedProperty);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return activeSection.findProperty(propertyName);
+}
+const PositionAreaRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.PositionAreaMatch);
+// clang-format off
+export class PositionAreaRenderer extends PositionAreaRendererBase {
+    // clang-format on
+    static #active;
+    static #EDITABLE_PROPERTIES = ['align-self', 'justify-self'];
+    #propertyData;
+    #stylesContainer;
+    constructor(stylesContainer, propertyData) {
+        super();
+        this.#propertyData = propertyData;
+        this.#stylesContainer = stylesContainer;
+    }
+    render(match, context) {
+        const children = Renderer.render(ASTUtils.siblings(ASTUtils.declValue(match.node)), context);
+        // The text of the match is the value as authored, which may contain comments or var()s that resolve to the area.
+        if (!this.#propertyData?.editable() ||
+            !InlineEditor.PositionAreaEditor.parsePositionArea(context.matchedResult.getComputedPropertyValueText())) {
+            return html `${children}`;
+        }
+        const section = this.#propertyData.section();
+        const key = section ? `${section.getSectionIdx()}_${section.nextEditorTriggerButtonIdx++}` : undefined;
+        let button;
+        const edit = (value) => {
+            button?.dispatchEvent(new ValueEditEvent(value));
+            context.recordEdit(match, value);
+        };
+        const propertyData = this.#propertyData;
+        const popoverHelper = this.#stylesContainer.swatchPopoverHelper();
+        const isActive = Boolean(PositionAreaRenderer.#active && popoverHelper.isShowing(PositionAreaRenderer.#active.editor) &&
+            key !== undefined && PositionAreaRenderer.#active.key === key);
+        if (isActive && PositionAreaRenderer.#active) {
+            propertyData.carryOverCommittedProperty(PositionAreaRenderer.#active.propertyData);
+            PositionAreaRenderer.#active.propertyData = propertyData;
+            PositionAreaRenderer.#active.edit = edit;
+        }
+        const onClick = (event) => {
+            event.consume(true);
+            if (popoverHelper.isShowing() || !button) {
+                popoverHelper.hide(true);
+                return;
+            }
+            const editor = new InlineEditor.PositionAreaEditor.PositionAreaEditor();
+            const active = { editor, key, propertyData, edit };
+            PositionAreaRenderer.#active = active;
+            const valueText = context.edits?.getEdit(match) ?? context.matchedResult.getComputedPropertyValueText();
+            editor.area = InlineEditor.PositionAreaEditor.parsePositionArea(valueText) ?? undefined;
+            const initialProperties = new Map();
+            for (const propertyName of PositionAreaRenderer.#EDITABLE_PROPERTIES) {
+                const target = findSiblingProperty(this.#stylesContainer, active.propertyData, propertyName);
+                if (target) {
+                    initialProperties.set(propertyName, {
+                        value: target.property.value,
+                        section: target.section(),
+                    });
+                }
+            }
+            const updateProperty = (propertyName, computedStyle) => {
+                const matchedStyles = active.propertyData.matchedStyles();
+                const resolved = matchedStyles.resolveProperty(propertyName, active.propertyData.property.ownerStyle);
+                const authored = resolved && !resolved.ownerStyle.parentRule?.isUserAgent() ? resolved.value : undefined;
+                const computed = computedStyle?.get(propertyName);
+                editor.setProperty(propertyName, authored, computed);
+            };
+            const updateEditorProperties = async () => {
+                active.propertyData.matchedStyles().resetActiveProperties();
+                updateProperty('align-self', active.propertyData.getComputedStyles());
+                updateProperty('justify-self', active.propertyData.getComputedStyles());
+                const computedStyle = await this.#stylesContainer.computedStyleModel().fetchComputedStyle();
+                updateProperty('align-self', computedStyle?.computedStyle ?? null);
+                updateProperty('justify-self', computedStyle?.computedStyle ?? null);
+            };
+            void updateEditorProperties();
+            const onPositionAreaChanged = (changeEvent) => {
+                const area = InlineEditor.PositionAreaEditor.stringifyPositionArea(changeEvent.data);
+                active.edit(area);
+                void active.propertyData.applyStyleText(active.propertyData.renderedPropertyText(), false);
+            };
+            const onPropertyChanged = async (changeEvent) => {
+                const { propertyName, value } = changeEvent.data;
+                await active.propertyData.setSiblingProperty(propertyName, value);
+                await updateEditorProperties();
+            };
+            editor.addEventListener("positionAreaChanged" /* InlineEditor.PositionAreaEditor.Events.POSITION_AREA_CHANGED */, onPositionAreaChanged);
+            editor.addEventListener("propertyChanged" /* InlineEditor.PositionAreaEditor.Events.PROPERTY_CHANGED */, onPropertyChanged);
+            const scrollerElement = button.enclosingNodeOrSelfWithClass('style-panes-wrapper');
+            const onScroll = () => {
+                popoverHelper.hide(true);
+            };
+            if (scrollerElement) {
+                scrollerElement.addEventListener('scroll', onScroll, false);
+            }
+            const originalPropertyText = propertyData.property.propertyText;
+            this.#stylesContainer.setActiveProperty(propertyData);
+            this.#stylesContainer.setEditingStyle(true);
+            popoverHelper.show(editor, button, commitEdit => {
+                if (scrollerElement) {
+                    scrollerElement.removeEventListener('scroll', onScroll, false);
+                }
+                editor.removeEventListener("positionAreaChanged" /* InlineEditor.PositionAreaEditor.Events.POSITION_AREA_CHANGED */, onPositionAreaChanged);
+                editor.removeEventListener("propertyChanged" /* InlineEditor.PositionAreaEditor.Events.PROPERTY_CHANGED */, onPropertyChanged);
+                const propertyText = commitEdit ? active.propertyData.renderedPropertyText() : originalPropertyText || '';
+                void active.propertyData.applyStyleText(propertyText, true);
+                const node = this.#stylesContainer.node() ?? active.propertyData.matchedStyles().node();
+                for (const propertyName of PositionAreaRenderer.#EDITABLE_PROPERTIES) {
+                    const originalTarget = initialProperties.get(propertyName);
+                    const targetSection = originalTarget?.section ?? active.propertyData.section();
+                    const target = targetSection.findProperty(propertyName);
+                    const oldValue = originalTarget?.value ?? '';
+                    const newValue = target?.property.value ?? '';
+                    const ruleHeader = targetSection.headerText();
+                    Elements.StyleChanges.trackStylePropertyEdit(this.#stylesContainer.changeTracker, node, {
+                        ruleHeader,
+                        oldName: oldValue ? propertyName : '',
+                        oldValue,
+                        newName: newValue ? propertyName : '',
+                        newValue,
+                    });
+                }
+                if (PositionAreaRenderer.#active === active) {
+                    PositionAreaRenderer.#active = undefined;
+                }
+                this.#stylesContainer.setEditingStyle(false);
+            });
+        };
+        // clang-format off
+        return html `<devtools-widget ${widget(EditableContent)}><devtools-icon
+      ${ref(e => {
+            button = e;
+            if (e && isActive) {
+                popoverHelper.setAnchorElement(e);
+            }
+        })}
+      slot="icon"
+      name="grid-on"
+      class="position-area-swatch-icon"
+      title=${i18nString(UIStrings.positionAreaEditorButton)}
+      role="button"
+      tabindex="-1"
+      jslog=${VisualLogging.showStyleEditor().track({ click: true }).context('position-area')}
+      @click=${onClick}
+      @mousedown=${(event) => event.consume()}
+      @mouseup=${(event) => event.consume()}
+    ></devtools-icon>${children}</devtools-widget>`;
+        // clang-format on
+    }
+}
+const PositionTryRendererBase = rendererBase(SDK.CSSPropertyParserMatchers.PositionTryMatch);
+// clang-format off
+export class PositionTryRenderer extends PositionTryRendererBase {
+    #matchedStyles;
+    #propertyData;
+    // clang-format on
+    constructor(matchedStyles, propertyData) {
+        super();
+        this.#matchedStyles = matchedStyles;
+        this.#propertyData = propertyData;
+    }
+    render(match, context) {
+        const content = [];
+        if (match.preamble.length > 0) {
+            content.push(Renderer.render(match.preamble, context));
+        }
+        const node = this.#propertyData ? this.#matchedStyles.nodeForStyle(this.#propertyData.property.ownerStyle) :
+            this.#matchedStyles.node();
+        const fallbackLabels = [];
+        for (const [i, fallback] of match.fallbacks.entries()) {
+            const important = fallback.find(node => node.name === 'Important');
+            const classes = classMap({
+                'inactive-value': !this.#propertyData?.inherited() && node === this.#matchedStyles.node() &&
+                    i !== this.#matchedStyles.activePositionFallbackIndex(),
+            });
+            content.push(html `<span class=${classes}>${i > 0 ? ', ' : nothing}${Renderer.render(fallback.filter(node => node.name !== 'Important'), context)}</span>`);
+            if (important) {
+                content.push(html ` ${Renderer.render(important, context)}`);
+            }
+            fallbackLabels.push(context.matchedResult.getComputedTextRange(fallback[0], fallback[fallback.length - 1]).trim());
+        }
+        if (!this.#propertyData || this.#propertyData.overloaded() || this.#propertyData.inherited() ||
+            !this.#propertyData.property.activeInStyle() || !node) {
+            return html `${content}`;
+        }
+        const cssModel = this.#matchedStyles.cssModel();
+        const forcedIndex = cssModel.forcedPositionTryOption(node);
+        const isForced = forcedIndex !== undefined;
+        // clang-format off
+        return html `<devtools-icon
+      name=${isForced ? 'layers-filled' : 'layers'}
+      class=${isForced ? 'position-try-swatch-icon toggled' : 'position-try-swatch-icon'}
+      title=${i18nString(UIStrings.positionTrySwatchButton)}
+      role=button
+      tabindex=-1
+      jslog=${VisualLogging.dropDown('position-try').track({ click: true })}
+      @click=${(event) => {
+            event.consume(true);
+            const currentForced = cssModel.forcedPositionTryOption(node);
+            const contextMenu = new UI.ContextMenu.ContextMenu(event);
+            contextMenu.defaultSection().appendCheckboxItem(i18nString(UIStrings.defaultPositionTryOption), () => {
+                cssModel.forcePositionTryOption(node, undefined);
+            }, { checked: currentForced === undefined, jslogContext: 'default' });
+            contextMenu.defaultSection().appendCheckboxItem(i18nString(UIStrings.basePositionTryOption), () => {
+                cssModel.forcePositionTryOption(node, 0);
+            }, { checked: currentForced === 0, jslogContext: 'base' });
+            contextMenu.defaultSection().appendSeparator();
+            for (const [i, label] of fallbackLabels.entries()) {
+                const optionIndex = i + 1;
+                contextMenu.defaultSection().appendCheckboxItem(label, () => {
+                    cssModel.forcePositionTryOption(node, optionIndex);
+                }, { checked: currentForced === optionIndex, jslogContext: 'position-try-option' });
+            }
+            void contextMenu.show();
+        }}
+      @mousedown=${(event) => {
+            event.consume();
+        }}
+      @mouseup=${(event) => {
+            event.consume();
+        }}></devtools-icon>${content}`;
+        // clang-format on
+    }
+}
+function getTooltipId(tooltipIdFactoryOrPropertyData, key, property, shorthandName) {
+    if (!tooltipIdFactoryOrPropertyData) {
+        return undefined;
+    }
+    if (!(tooltipIdFactoryOrPropertyData instanceof Tooltips.Tooltip.IdFactory)) {
+        const propertyData = tooltipIdFactoryOrPropertyData;
+        return getTooltipId(propertyData.tooltipIdFactory, key, propertyData.property, propertyData.parentShorthand()?.property.name);
+    }
+    if (!property) {
+        return undefined;
+    }
+    // Longhands expanded from a shorthand also count preceding occurrences of the shorthand.
+    const propertyNameForCounting = shorthandName ?? property.name;
+    const ownIndex = property.ownerStyle.allProperties().indexOf(property);
+    const propertyCount = property.ownerStyle.allProperties().reduce((value, other, index) => index < ownIndex && (other.name === property.name || other.name === propertyNameForCounting) ? value + 1 :
+        value, 0);
+    return tooltipIdFactoryOrPropertyData.keyed(key, propertyCount);
+}
+function getInvalidPropertyMessage(property) {
+    return SDK.CSSMetadata.cssMetadata().isCSSPropertyName(property.name) ? i18nString(UIStrings.invalidPropertyValue) :
+        i18nString(UIStrings.unknownPropertyName);
+}
+function getLinkableFunction(functionName, matchedStyles, property, stylesContainer) {
+    const { registeredFunction, treeScopeDistance } = matchedStyles.getRegisteredFunction(functionName, property);
+    const isDefined = Boolean(registeredFunction);
+    return html `<devtools-link-swatch .data=${{
+        jslogContext: 'css-function',
+        text: functionName,
+        tooltip: isDefined ? undefined : { title: i18nString(UIStrings.sIsNotDefined, { PH1: functionName }) },
+        isDefined,
+        onLinkActivate: () => {
+            if (!registeredFunction) {
+                return;
+            }
+            stylesContainer.jumpToFunctionDefinition(registeredFunction, treeScopeDistance);
+        },
+    }}></devtools-link-swatch>`;
+}
+function getTracingTooltip(functionName, node, matchedStyles, computedStyles, computedStyleExtraFields, context, stylesContainer, tooltipIdFactory, styleProperty, shorthandName) {
+    if (context.tracing || !context.property) {
+        return html `${functionName}`;
+    }
+    const text = context.ast.text(node);
+    const expandPercentagesInShorthands = context.matchedResult.getLonghandValuesCount() > 1;
+    const shorthandPositionOffset = context.matchedResult.getComputedLonghandName(node);
+    const { property } = context;
+    const tooltipId = getTooltipId(tooltipIdFactory, `${functionName}-trace`, styleProperty, shorthandName);
+    // clang-format off
+    return html `
+        <span tabIndex=-1 class=tracing-anchor aria-details=${tooltipId}>${functionName.startsWith('--')
+        ? getLinkableFunction(functionName, matchedStyles, context.property, stylesContainer)
+        : functionName}</span>
+        <devtools-tooltip
+            id=${tooltipId}
+            use-hotkey
+            variant=rich
+            jslogContext=elements.css-value-trace
+            @beforetoggle=${function (e) {
+        if (e.newState === 'open') {
+            void this.querySelector('devtools-widget')
+                ?.getWidget()
+                ?.showTrace(property, text, matchedStyles, computedStyles, getPropertyRenderers(property.name, property.ownerStyle, stylesContainer, matchedStyles, null, computedStyles, computedStyleExtraFields), expandPercentagesInShorthands, shorthandPositionOffset, this.openedViaHotkey);
+        }
+    }}
+            @toggle=${function (e) {
+        if (e.newState !== 'open') {
+            this.querySelector('devtools-widget')
+                ?.getWidget()
+                ?.resetPendingFocus();
+        }
+    }}>
+          <devtools-widget
+            @keydown=${(e) => {
+        const maybeTooltip = e.target.parentElement;
+        if (!(maybeTooltip instanceof Tooltips.Tooltip.Tooltip)) {
+            return;
+        }
+        if (e.key === 'Escape' || (e.altKey && e.key === 'ArrowDown')) {
+            maybeTooltip.hideTooltip();
+            maybeTooltip.anchor?.focus();
+            e.consume(true);
+        }
+    }}
+            ${widget(CSSValueTraceView)}>
+          </devtools-widget>
+        </devtools-tooltip>`;
+    // clang-format on
+}
+export function getPropertyRenderers(propertyName, style, stylesContainer, matchedStyles, propertyData, computedStyles, computedStyleExtraFields) {
+    return [
+        new VariableRenderer(stylesContainer, propertyData, matchedStyles, computedStyles, computedStyleExtraFields),
+        new VariableNameRenderer(stylesContainer, propertyData, matchedStyles),
+        new ColorRenderer(stylesContainer, propertyData),
+        new ColorMixRenderer(stylesContainer, matchedStyles, computedStyles, computedStyleExtraFields, propertyData),
+        new ContrastColorRenderer(stylesContainer, propertyData),
+        new URLRenderer(style.parentRule, stylesContainer.node()),
+        new AngleRenderer(propertyData),
+        new LinkableNameRenderer(matchedStyles, stylesContainer),
+        new BezierRenderer(propertyData),
+        new StringRenderer(),
+        new ShadowRenderer(propertyData),
+        new CSSWideKeywordRenderer(stylesContainer, propertyData),
+        new LightDarkColorRenderer(stylesContainer, matchedStyles, propertyData),
+        new GridTemplateRenderer(),
+        new AnchorFunctionRenderer(stylesContainer),
+        new PositionAnchorRenderer(stylesContainer),
+        new FlexGridRenderer(stylesContainer, propertyData),
+        new PositionAreaRenderer(stylesContainer, propertyData),
+        new EnvFunctionRenderer(propertyData, matchedStyles, computedStyles, computedStyleExtraFields),
+        new PositionTryRenderer(matchedStyles, propertyData),
+        new LengthRenderer(stylesContainer, propertyName, propertyData),
+        new MathFunctionRenderer(stylesContainer, matchedStyles, computedStyles, computedStyleExtraFields, propertyName, propertyData),
+        new CustomFunctionRenderer(stylesContainer, matchedStyles, computedStyles, computedStyleExtraFields, propertyName, propertyData),
+        new AutoBaseRenderer(computedStyles, computedStyleExtraFields),
+        new BinOpRenderer(),
+        new RelativeColorChannelRenderer(propertyData),
+        new AttributeRenderer(stylesContainer, propertyData, matchedStyles, computedStyles, computedStyleExtraFields),
+    ];
+}
+function exclamationMarkTemplate(propertyData, details) {
+    const tooltipId = details ? getTooltipId(propertyData.tooltipIdFactory, 'property-warning', propertyData.property, propertyData.parentShorthand()?.property.name) :
+        undefined;
+    // clang-format off
+    return html `<span><span
+      class="exclamation-mark"
+      tabindex="-1"
+      title=${ifDefined(details ? undefined : getInvalidPropertyMessage(propertyData.property))}
+      aria-details=${ifDefined(tooltipId)}></span>${details && tooltipId ? html `<devtools-tooltip
+        id=${tooltipId}
+        variant="rich"
+        jslogContext="elements.invalid-property-decl-popover">${widget(ElementsComponents.CSSVariableValueView.CSSVariableParserError, { details })}</devtools-tooltip>` : nothing}</span>`;
+    // clang-format on
+}
+function authoringHintTemplate(propertyData, hint) {
+    const tooltipId = getTooltipId(propertyData.tooltipIdFactory, 'css-hint', propertyData.property, propertyData.parentShorthand()?.property.name);
+    // clang-format off
+    return html `<span class="hint-wrapper"><devtools-icon
+      name="info"
+      class="hint small"
+      tabindex="-1"
+      aria-details=${tooltipId}></devtools-icon></span><devtools-tooltip
+      id=${tooltipId}
+      variant="rich"
+      padding="large"
+      jslogContext="elements.css-hint">${widget(ElementsComponents.CSSHintDetailsView.CSSHintDetailsView, { authoringHint: hint })}</devtools-tooltip>`;
+    // clang-format on
+}
+function animationOverrideHintTemplate(propertyData) {
+    const tooltipId = getTooltipId(propertyData.tooltipIdFactory, 'animation-override-hint', propertyData.property, propertyData.parentShorthand()?.property.name);
+    // clang-format off
+    return html `<span class="animation-override-hint-wrapper hint-wrapper"><devtools-icon
+      name="info"
+      class="hint small"
+      tabindex="-1"
+      aria-details=${tooltipId}></devtools-icon></span><devtools-tooltip
+      id=${tooltipId}
+      variant="rich"
+      padding="large"
+      jslogContext="elements.css-animation-hint"><div class="animation-override-hint">${i18nTemplate(UIStrings.overriddenByAnimation, { PH1: html `<devtools-link
+          jslogContext="open-in-animations-panel"
+          @click=${(event) => {
+            event.preventDefault();
+            void UI.ViewManager.ViewManager.instance().showView('animations');
+        }}>${i18nString(UIStrings.openAnimationsPanel)}</devtools-link>` })}</div></devtools-tooltip>`;
+    // clang-format on
+}
+export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+    style;
+    #matchedStyles;
+    property;
+    #inherited;
+    #overloaded;
+    #stylesContainer;
+    #parentSection;
+    isShorthand;
+    applyStyleThrottler = new Common.Throttler.Throttler(0);
+    newProperty;
+    expandedDueToFilter = false;
+    valueElement = null;
+    nameElement = null;
+    expandElement = null;
+    originalPropertyText = '';
+    hasBeenEditedIncrementally = false;
+    prompt = null;
+    lastComputedValue = null;
+    computedStyles = null;
+    parentsComputedStyles = null;
+    computedStyleExtraFields = null;
+    contextForTest;
+    #gridNames = undefined;
+    #styleTooltipIdFactory;
+    tooltipIdFactory;
+    // The changes that renderers made to the text of the value since it was rendered. Only available if the value was
+    // parsed.
+    #edits;
+    // Stores the last committed property so incremental live previews and
+    // in-place mutations of `this.property` don't overwrite the baseline for change tracking.
+    #lastCommittedProperty;
+    #lazyRender;
+    constructor({ stylesContainer, section, matchedStyles, property, isShorthand, inherited, overloaded, newProperty, styleTooltipIdFactory, }) {
+        // Pass an empty title, the title gets made later in onattach.
+        const jslogContext = property.name.startsWith('--') ? 'custom-property' : property.name;
+        super('', isShorthand, jslogContext);
+        this.style = property.ownerStyle;
+        this.#matchedStyles = matchedStyles;
+        this.property = property;
+        this.#inherited = inherited;
+        this.#overloaded = overloaded;
+        this.selectable = false;
+        this.#stylesContainer = stylesContainer;
+        this.#parentSection = section;
+        this.#styleTooltipIdFactory = styleTooltipIdFactory ?? section.sectionTooltipIdFactory;
+        this.tooltipIdFactory = this.#styleTooltipIdFactory.subfactory('swatch-tooltip', this.name);
+        this.isShorthand = isShorthand;
+        this.newProperty = newProperty;
+        this.#lastCommittedProperty = {
+            name: property.name,
+            value: property.value,
+        };
+        this.#lazyRender = !this.newProperty && stylesContainer.shouldRenderLazily();
+        if (this.newProperty) {
+            this.listItemElement.textContent = '';
+        }
+        this.property.addEventListener("localValueUpdated" /* SDK.CSSProperty.Events.LOCAL_VALUE_UPDATED */, this.updateTitle, this);
+    }
+    onunbind() {
+        this.#stylesContainer.untrackForLazyRendering(this.listItemElement);
+        this.#lazyRender = false;
+        this.property.removeEventListener("localValueUpdated" /* SDK.CSSProperty.Events.LOCAL_VALUE_UPDATED */, this.updateTitle, this);
+        super.onunbind();
+    }
+    get lastCommittedProperty() {
+        return this.#lastCommittedProperty;
+    }
+    carryOverCommittedProperty(previous) {
+        this.#lastCommittedProperty = previous.lastCommittedProperty;
+    }
+    async setSiblingProperty(propertyName, value) {
+        let target = findSiblingProperty(this.#stylesContainer, this, propertyName);
+        if (value) {
+            if (!target) {
+                target = this.#parentSection.addNewBlankProperty();
+                target.property.name = propertyName;
+            }
+            target.property.value = value;
+            target.updateTitle();
+            await target.applyStyleText(target.renderedPropertyText(), false);
+            this.#stylesContainer.refreshUpdate(target.section(), target, true);
+        }
+        else if (target) {
+            await target.applyStyleText('', false);
+            this.#stylesContainer.refreshUpdate(target.section(), target, true);
+        }
+    }
+    async gridNames() {
+        if (!SDK.CSSMetadata.cssMetadata().isGridNameAwareProperty(this.name)) {
+            return new Set();
+        }
+        for (let node = this.#stylesContainer.node()?.parentNode; node; node = node?.parentNode) {
+            const style = await this.#stylesContainer.cssModel()?.getComputedStyle(node.id);
+            const display = style?.get('display');
+            const isGrid = display === 'grid' || display === 'inline-grid';
+            if (!isGrid) {
+                continue;
+            }
+            const getNames = (propertyName, predicate) => {
+                const propertyValue = style?.get(propertyName);
+                if (!propertyValue) {
+                    return [];
+                }
+                const ast = SDK.CSSPropertyParser.tokenizeDeclaration(propertyName, propertyValue);
+                if (!ast) {
+                    return [];
+                }
+                return SDK.CSSPropertyParser.TreeSearch.findAll(ast, predicate).map(node => ast.text(node));
+            };
+            if (SDK.CSSMetadata.cssMetadata().isGridAreaNameAwareProperty(this.name)) {
+                return new Set(getNames('grid-template-areas', node => node.name === 'StringLiteral')
+                    ?.flatMap(row => row.substring(1, row.length - 1).split(/\s+/).filter(cell => !cell.match(/^\.*$/))));
+            }
+            if (SDK.CSSMetadata.cssMetadata().isGridColumnNameAwareProperty(this.name)) {
+                return new Set(getNames('grid-template-columns', node => node.name === 'ValueName' && node.parent?.name === 'BracketedValue'));
+            }
+            return new Set(getNames('grid-template-rows', node => node.name === 'ValueName' && node.parent?.name === 'BracketedValue'));
+        }
+        return new Set();
+    }
+    matchedStyles() {
+        return this.#matchedStyles;
+    }
+    getLonghand() {
+        return this.parent instanceof StylePropertyTreeElement && this.parent.isShorthand ? this.parent : null;
+    }
+    parentShorthand() {
+        return this.getLonghand();
+    }
+    editable() {
+        const hasSourceData = Boolean(this.style.styleSheetId && this.style.range);
+        return !this.getLonghand() && hasSourceData;
+    }
+    inherited() {
+        return this.#inherited;
+    }
+    overloaded() {
+        return this.#overloaded;
+    }
+    setOverloaded(x) {
+        if (x === this.#overloaded) {
+            return;
+        }
+        this.#overloaded = x;
+        this.updateState();
+    }
+    setComputedStyles(computedStyles) {
+        this.computedStyles = computedStyles;
+    }
+    getComputedStyle(property) {
+        return this.computedStyles?.get(property) ?? null;
+    }
+    getComputedStyles() {
+        return this.computedStyles;
+    }
+    setComputedStyleExtraFields(computedStyleExtraFields) {
+        this.computedStyleExtraFields = computedStyleExtraFields;
+    }
+    getComputedStyleExtraFields() {
+        return this.computedStyleExtraFields;
+    }
+    setParentsComputedStyles(parentsComputedStyles) {
+        this.parentsComputedStyles = parentsComputedStyles;
+    }
+    get name() {
+        return this.property.name;
+    }
+    get value() {
+        return this.property.value;
+    }
+    updateFilter() {
+        const regex = this.#stylesContainer.filterRegex();
+        const matches = regex !== null && (regex.test(this.property.name) || regex.test(this.property.value));
+        this.listItemElement.classList.toggle('filter-match', matches);
+        void this.onpopulate();
+        let hasMatchingChildren = false;
+        for (let i = 0; i < this.childCount(); ++i) {
+            const child = this.childAt(i);
+            if (!child || (child && !child.updateFilter())) {
+                continue;
+            }
+            hasMatchingChildren = true;
+        }
+        if (!regex) {
+            if (this.expandedDueToFilter) {
+                this.collapse();
+            }
+            this.expandedDueToFilter = false;
+        }
+        else if (hasMatchingChildren && !this.expanded) {
+            this.expand();
+            this.expandedDueToFilter = true;
+        }
+        else if (!hasMatchingChildren && this.expanded && this.expandedDueToFilter) {
+            this.collapse();
+            this.expandedDueToFilter = false;
+        }
+        return matches;
+    }
+    // The text of the property, including the edits that renderers recorded for its value, e.g. when the user picks a
+    // color.
+    renderedPropertyText() {
+        return `${this.name}: ${this.#edits?.valueText() ?? this.property.value}`;
+    }
+    updateState() {
+        if (!this.listItemElement) {
+            return;
+        }
+        if (this.style.isPropertyImplicit(this.name)) {
+            this.listItemElement.classList.add('implicit');
+        }
+        else {
+            this.listItemElement.classList.remove('implicit');
+        }
+        const hasIgnorableError = !this.property.parsedOk && this.property.ignoreErrors();
+        if (hasIgnorableError) {
+            this.listItemElement.classList.add('has-ignorable-error');
+        }
+        else {
+            this.listItemElement.classList.remove('has-ignorable-error');
+        }
+        if (this.inherited()) {
+            this.listItemElement.classList.add('inherited');
+        }
+        else {
+            this.listItemElement.classList.remove('inherited');
+        }
+        if (this.overloaded()) {
+            this.listItemElement.classList.add('overloaded');
+        }
+        else {
+            this.listItemElement.classList.remove('overloaded');
+        }
+        if (this.property.disabled) {
+            this.listItemElement.classList.add('disabled');
+        }
+        else {
+            this.listItemElement.classList.remove('disabled');
+        }
+    }
+    node() {
+        return this.#stylesContainer.node();
+    }
+    stylesContainer() {
+        return this.#stylesContainer;
+    }
+    section() {
+        return this.#parentSection;
+    }
+    updatePane() {
+        this.#parentSection.refreshUpdate(this);
+    }
+    async toggleDisabled(disabled) {
+        const oldStyleRange = this.style.range;
+        if (!oldStyleRange) {
+            return;
+        }
+        this.#stylesContainer.setUserOperation(true);
+        this.#stylesContainer.suppressResets();
+        const success = await this.property.setDisabled(disabled);
+        this.#stylesContainer.setUserOperation(false);
+        if (!success) {
+            return;
+        }
+        Elements.StyleChanges.trackStylePropertyToggle(this.#stylesContainer.changeTracker, this.#stylesContainer.node() ?? this.#matchedStyles.node(), {
+            ruleHeader: this.#parentSection.headerText(),
+            name: this.property.name,
+            value: this.property.value,
+            disabled,
+        });
+        this.#matchedStyles.resetActiveProperties();
+        this.updatePane();
+        this.styleTextAppliedForTest();
+    }
+    async #getLonghandProperties() {
+        const staticLonghandProperties = this.property.getLonghandProperties();
+        if (staticLonghandProperties.some(property => property.value !== '')) {
+            return staticLonghandProperties;
+        }
+        const parsedProperty = this.#computeCSSExpression(this.style, this.property.value);
+        if (!parsedProperty || parsedProperty === this.property.value) {
+            return staticLonghandProperties;
+        }
+        const parsedLonghands = await this.#stylesContainer.cssModel()?.agent.invoke_getLonghandProperties({ shorthandName: this.property.name, value: parsedProperty });
+        if (!parsedLonghands || parsedLonghands.getError()) {
+            return staticLonghandProperties;
+        }
+        return parsedLonghands.longhandProperties.map(p => SDK.CSSProperty.CSSProperty.parsePayload(this.style, -1, p));
+    }
+    async onpopulate() {
+        if (!this.#gridNames) {
+            this.#gridNames = await this.gridNames();
+        }
+        // Only populate once and if this property is a shorthand.
+        if (this.childCount() || !this.isShorthand) {
+            return;
+        }
+        const longhandProperties = await this.#getLonghandProperties();
+        const leadingProperties = this.style.leadingProperties();
+        // Re-check child count to avoid any races of concurrent onpopulate calls
+        if (this.childCount()) {
+            return;
+        }
+        const longhandTooltipIdFactory = this.#styleTooltipIdFactory.subfactory('longhand', this.style.allProperties().indexOf(this.property));
+        for (const property of longhandProperties) {
+            const name = property.name;
+            let inherited = false;
+            let overloaded = false;
+            inherited = this.#parentSection.isPropertyInherited(name);
+            overloaded = this.#matchedStyles.propertyState(property) === "Overloaded" /* SDK.CSSMatchedStyles.PropertyState.OVERLOADED */;
+            const leadingProperty = leadingProperties.find(property => property.name === name && property.activeInStyle());
+            if (leadingProperty) {
+                overloaded = true;
+            }
+            const item = new StylePropertyTreeElement({
+                stylesContainer: this.#stylesContainer,
+                section: this.#parentSection,
+                matchedStyles: this.#matchedStyles,
+                property,
+                isShorthand: false,
+                inherited,
+                overloaded,
+                newProperty: false,
+                styleTooltipIdFactory: longhandTooltipIdFactory,
+            });
+            item.setComputedStyles(this.computedStyles);
+            item.setParentsComputedStyles(this.parentsComputedStyles);
+            this.appendChild(item);
+        }
+    }
+    onattach() {
+        if (this.#lazyRender) {
+            this.nameElement = Renderer.renderNameElement(this.name);
+            this.valueElement = Renderer.renderValueElement(this.property, null, []);
+            // Add a placeholder to maintain alignment with eager rendering.
+            if (this.parent?.root || !this.property.parsedOk) {
+                const placeholder = document.createElement('span');
+                placeholder.classList.add('enabled-button');
+                this.listItemElement.appendChild(placeholder);
+            }
+            this.listItemElement.classList.toggle('inactive', !this.property.activeInStyle());
+            this.listItemElement.appendChild(this.nameElement);
+            this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = ': ';
+            this.listItemElement.appendChild(this.valueElement);
+            this.listItemElement.createChild('span', 'styles-semicolon').textContent = ';';
+            this.#stylesContainer.trackForLazyRendering(this.listItemElement, () => {
+                this.#lazyRender = false;
+                this.updateTitle();
+            });
+        }
+        else {
+            this.updateTitle();
+        }
+        this.listItemElement.addEventListener('mousedown', event => {
+            if (event.button === 0) {
+                parentMap.set(this.#stylesContainer, this);
+            }
+        }, false);
+        this.listItemElement.addEventListener('mouseup', this.mouseUp.bind(this));
+        this.listItemElement.addEventListener('click', event => {
+            if (!event.target) {
+                return;
+            }
+            const node = event.target;
+            if (!node.hasSelection() && event.target !== this.listItemElement) {
+                event.consume(true);
+            }
+        });
+        // Copy context menu.
+        this.listItemElement.addEventListener('contextmenu', this.handleCopyContextMenuEvent.bind(this));
+    }
+    onexpand() {
+        this.updateExpandElement();
+    }
+    oncollapse() {
+        this.updateExpandElement();
+    }
+    updateExpandElement() {
+        if (!this.expandElement) {
+            return;
+        }
+        if (this.expanded) {
+            this.expandElement.name = 'triangle-down';
+        }
+        else {
+            this.expandElement.name = 'triangle-right';
+        }
+    }
+    // Resolves a CSS expression to its computed value with `var()` and `attr()` calls updated.
+    // Still returns the string even when a `var()` or `attr()` call is not resolved.
+    #computeCSSExpression(style, text) {
+        const ast = SDK.CSSPropertyParser.tokenizeDeclaration('--unused', text);
+        if (!ast) {
+            return null;
+        }
+        const matching = SDK.CSSPropertyParser.BottomUpTreeMatching.walk(ast, [
+            new SDK.CSSPropertyParserMatchers.VariableMatcher(this.#matchedStyles, style),
+            new SDK.CSSPropertyParserMatchers.AttributeMatcher(this.#matchedStyles, style),
+            new SDK.CSSPropertyParserMatchers.EnvFunctionMatcher(this.#matchedStyles),
+        ]);
+        const decl = SDK.CSSPropertyParser.ASTUtils.siblings(SDK.CSSPropertyParser.ASTUtils.declValue(matching.ast.tree));
+        return decl.length > 0 ? matching.getComputedTextRange(decl[0], decl[decl.length - 1]) : '';
+    }
+    refreshIfComputedValueChanged() {
+        this.#gridNames = undefined;
+        const computedValue = this.#computeCSSExpression(this.property.ownerStyle, this.property.value);
+        if (computedValue === this.lastComputedValue) {
+            return;
+        }
+        this.lastComputedValue = computedValue;
+        this.#updateTitle();
+    }
+    updateTitle() {
+        this.lastComputedValue = this.#computeCSSExpression(this.property.ownerStyle, this.property.value);
+        this.#updateTitle();
+    }
+    #updateTitle() {
+        this.tooltipIdFactory.clearKeys();
+        this.updateState();
+        if (this.isExpandable()) {
+            this.expandElement = createIcon('triangle-right', 'expand-icon');
+            this.expandElement.setAttribute('jslog', `${VisualLogging.expand().track({ click: true })}`);
+        }
+        const renderers = this.property.parsedOk ?
+            getPropertyRenderers(this.name, this.style, this.#stylesContainer, this.#matchedStyles, this, this.getComputedStyles() ?? new Map(), this.getComputedStyleExtraFields()) :
+            [];
+        this.listItemElement.removeChildren();
+        // Detach the previous value widget synchronously (after disconnecting `valueElement` so `decrementWidgetCounter`
+        // does not under-count live ancestors) so its pending update is canceled before the new widget renders (otherwise
+        // it could still mutate shared state like `tooltipIdFactory` if an animation frame fires before the disconnect
+        // timer). Obsolete once `#updateTitle` renders declaratively and reuses the widget across updates.
+        const existingValueWidget = this.valueElement?.firstElementChild;
+        if (existingValueWidget) {
+            UI.Widget.Widget.get(existingValueWidget)?.detach(/* overrideHideOnDetach= */ true);
+        }
+        const matchedResult = this.property.parseValue(this.matchedStyles(), this.computedStyles);
+        this.#edits = matchedResult ? new ValueUpdateTracking(matchedResult.ast) : undefined;
+        this.valueElement =
+            Renderer.renderValueElement(this.property, matchedResult, renderers, undefined, undefined, this.#edits);
+        this.nameElement = Renderer.renderNameElement(this.name);
+        if (!this.treeOutline) {
+            return;
+        }
+        const indent = Common.Settings.Settings.instance().resolve(SDK.SDKSettings.textEditorIndentSettingDescriptor).get();
+        UI.UIUtils.createTextChild(this.listItemElement.createChild('span', 'styles-clipboard-only'), indent.repeat(this.section().nestingLevel + 1) + (this.property.disabled ? '/* ' : ''));
+        this.listItemElement.appendChild(this.nameElement);
+        if (this.property.name.startsWith('--') &&
+            !(this.property.ownerStyle.parentRule instanceof SDK.CSSRule.CSSFunctionRule)) {
+            const tooltipId = getTooltipId(this.tooltipIdFactory, 'custom-property-decl', this.property, this.getLonghand()?.name);
+            this.nameElement.setAttribute('aria-details', tooltipId);
+            const fragment = document.createDocumentFragment();
+            // clang-format off
+            // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+            render(html `<devtools-tooltip
+          id=${tooltipId}
+          variant="rich"
+          jslogContext="elements.css-var">${ifExpanded(() => html `${widget(ElementsComponents.CSSVariableValueView.CSSVariableValueView, {
+                variableName: this.property.name,
+                value: this.#matchedStyles.computeCSSVariable(this.style, this.property.name)?.value,
+                details: this.#stylesContainer.getRegisteredPropertyDetails(this.matchedStyles(), this.property.name),
+            })}`)}</devtools-tooltip>`, fragment);
+            // clang-format on
+            this.listItemElement.append(fragment);
+        }
+        else if (this.property.name && !this.property.name.startsWith('--') &&
+            Common.Settings.Settings.instance()
+                .resolve(SettingsUI.ElementsSettings.showCSSPropertyDocumentationOnHoverSettingDescriptor)
+                .get()) {
+            const tooltipId = getTooltipId(this.tooltipIdFactory, 'property-doc', this.property, this.getLonghand()?.name);
+            this.nameElement.setAttribute('aria-details', tooltipId);
+            const getCssProperty = () => {
+                if (!Common.Settings.Settings.instance()
+                    .resolve(SettingsUI.ElementsSettings.showCSSPropertyDocumentationOnHoverSettingDescriptor)
+                    .get()) {
+                    return undefined;
+                }
+                return this.#stylesContainer.webCustomData?.findCssProperty(this.name);
+            };
+            const fragment = document.createDocumentFragment();
+            // clang-format off
+            // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+            render(html `<devtools-tooltip
+          id=${tooltipId}
+          variant="rich"
+          padding="large"
+          jslogContext="elements.css-property-doc"
+          @beforetoggle=${(event) => {
+                if (event.newState === 'open' && !getCssProperty()) {
+                    event.consume(true);
+                }
+            }}>${ifExpanded(() => {
+                const cssProperty = getCssProperty();
+                return cssProperty ?
+                    html `${widget(ElementsComponents.CSSPropertyDocsView.CSSPropertyDocsView, { cssProperty })}` :
+                    nothing;
+            })}</devtools-tooltip>`, fragment);
+            // clang-format on
+            this.listItemElement.append(fragment);
+        }
+        if (this.valueElement) {
+            const rootMatch = matchedResult?.getMatch(matchedResult.ast.tree);
+            const lineBreakValue = rootMatch instanceof SDK.CSSPropertyParserMatchers.GridTemplateMatch && rootMatch.lines.length > 1;
+            const separator = lineBreakValue ? ':' : ': ';
+            this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = separator;
+            if (this.expandElement) {
+                this.listItemElement.appendChild(this.expandElement);
+                this.updateExpandElement();
+            }
+            this.listItemElement.appendChild(this.valueElement);
+            const semicolon = this.listItemElement.createChild('span', 'styles-semicolon');
+            semicolon.textContent = ';';
+            semicolon.onmouseup = this.mouseUp.bind(this);
+            if (this.property.disabled) {
+                UI.UIUtils.createTextChild(this.listItemElement.createChild('span', 'styles-clipboard-only'), ' */');
+            }
+        }
+        if (this.property.parsedOk) {
+            this.updateAuthoringHint();
+            this.updateAnimationOverrideHint();
+        }
+        else {
+            // Avoid having longhands under an invalid shorthand.
+            this.listItemElement.classList.add('not-parsed-ok');
+            // Add a separate exclamation mark IMG element with a tooltip.
+            this.listItemElement.insertBefore(this.createExclamationMark(this.property, this.#stylesContainer.getVariableParserError(this.matchedStyles(), this.property.name)), this.listItemElement.firstChild);
+            // When the property is valid but the property value is invalid,
+            // add line-through only to the property value.
+            const invalidPropertyValue = SDK.CSSMetadata.cssMetadata().isCSSPropertyName(this.property.name);
+            if (invalidPropertyValue) {
+                this.listItemElement.classList.add('invalid-property-value');
+            }
+        }
+        if (!this.property.activeInStyle()) {
+            this.listItemElement.classList.add('inactive');
+        }
+        this.updateFilter();
+        if (this.property.parsedOk && this.parent?.root) {
+            const enabledCheckboxElement = document.createElement('input');
+            enabledCheckboxElement.classList.add('enabled-button', 'small');
+            enabledCheckboxElement.type = 'checkbox';
+            enabledCheckboxElement.checked = !this.property.disabled;
+            enabledCheckboxElement.setAttribute('jslog', `${VisualLogging.toggle().track({ click: true })}`);
+            enabledCheckboxElement.addEventListener('mousedown', event => event.consume(), false);
+            enabledCheckboxElement.addEventListener('click', event => {
+                void this.toggleDisabled(!this.property.disabled);
+                event.consume();
+            }, false);
+            if (this.nameElement && this.valueElement) {
+                UI.ARIAUtils.setLabel(enabledCheckboxElement, `${this.name} ${this.value}`);
+            }
+            this.listItemElement.insertBefore(enabledCheckboxElement, this.listItemElement.firstChild);
+        }
+        // The name and the value each start their own edit when the user presses Enter or Space on them.
+        const valueElement = this.valueElement;
+        const nameElement = this.nameElement;
+        valueElement.addEventListener('keydown', event => {
+            if (isStartEditingKey(valueElement, event)) {
+                this.startEditingValue();
+                event.consume(true);
+            }
+        });
+        nameElement.addEventListener('keydown', event => {
+            if (isStartEditingKey(nameElement, event)) {
+                this.startEditingName();
+                event.consume(true);
+            }
+        });
+        function isStartEditingKey(element, event) {
+            if (UI.UIUtils.isBeingEdited(element)) {
+                return false;
+            }
+            return !event.isComposing && Platform.KeyboardUtilities.isEnterOrSpaceKey(event);
+        }
+    }
+    createExclamationMark(property, details) {
+        const fragment = document.createDocumentFragment();
+        // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+        render(exclamationMarkTemplate(this, details), fragment);
+        const invalidString = i18nString(UIStrings.invalidString, { PH1: getInvalidPropertyMessage(property), PH2: property.name, PH3: property.value });
+        // Storing the invalidString for future screen reader support when editing the property
+        property.setDisplayedStringForInvalidProperty(invalidString);
+        return fragment;
+    }
+    updateAuthoringHint() {
+        this.listItemElement.classList.remove('inactive-property');
+        const existingElement = this.listItemElement.querySelector('.hint');
+        if (existingElement) {
+            existingElement?.closest('.hint-wrapper')?.remove();
+        }
+        const propertyName = this.property.name;
+        if (!cssRuleValidatorsMap.has(propertyName)) {
+            return;
+        }
+        // Different rules apply to SVG nodes altogether. We currently don't have SVG-specific hints.
+        if (this.node()?.isSVGNode()) {
+            return;
+        }
+        const cssModel = this.#stylesContainer.cssModel();
+        const fontFaces = cssModel?.fontFaces() || [];
+        const localName = this.node()?.localName();
+        for (const validator of cssRuleValidatorsMap.get(propertyName) || []) {
+            const hint = validator.getHint(propertyName, this.computedStyles || undefined, this.parentsComputedStyles || undefined, localName?.toLowerCase(), fontFaces);
+            if (hint) {
+                const fragment = document.createDocumentFragment();
+                // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+                render(authoringHintTemplate(this, hint), fragment);
+                this.listItemElement.append(fragment);
+                this.listItemElement.classList.add('inactive-property');
+                break;
+            }
+        }
+    }
+    updateAnimationOverrideHint() {
+        const existingElement = this.listItemElement.querySelector('.animation-override-hint-wrapper');
+        if (existingElement) {
+            existingElement?.remove();
+        }
+        if (!this.overriddenByAnimation() || UI.ViewManager.ViewManager.instance().isViewVisible('animations') ||
+            !Common.Settings.Settings.instance()
+                .resolve(SettingsUI.ElementsSettings.cssAnimationsOnlyWhenAnimationsTabOpenSettingDescriptor)
+                .get()) {
+            return;
+        }
+        const fragment = document.createDocumentFragment();
+        // eslint-disable-next-line @devtools/no-lit-render-outside-of-view
+        render(animationOverrideHintTemplate(this), fragment);
+        this.listItemElement.append(fragment);
+    }
+    overriddenByAnimation() {
+        return this.#matchedStyles.isPropertyOverriddenByAnimation(this.property);
+    }
+    mouseUp(event) {
+        const activeTreeElement = parentMap.get(this.#stylesContainer);
+        parentMap.delete(this.#stylesContainer);
+        if (!activeTreeElement) {
+            return;
+        }
+        if (this.listItemElement.hasSelection()) {
+            return;
+        }
+        if (UI.UIUtils.isBeingEdited(event.target)) {
+            return;
+        }
+        if (event.composedPath()[0] instanceof HTMLButtonElement) {
+            return;
+        }
+        event.consume(true);
+        if (event.target === this.listItemElement) {
+            return;
+        }
+        let selectedElement = event.target;
+        if (UI.KeyboardShortcut.KeyboardShortcut.eventHasCtrlEquivalentKey(event) && this.#parentSection.navigable) {
+            this.navigateToSource(selectedElement);
+            return;
+        }
+        if (this.expandElement && selectedElement === this.expandElement) {
+            return;
+        }
+        if (!this.#parentSection.editable) {
+            return;
+        }
+        selectedElement = selectedElement.enclosingNodeOrSelfWithClass('webkit-css-property') ||
+            selectedElement.enclosingNodeOrSelfWithClass('value') ||
+            selectedElement.enclosingNodeOrSelfWithClass('styles-semicolon');
+        if (!selectedElement || selectedElement === this.nameElement) {
+            VisualLogging.logClick(this.nameElement, event);
+            this.startEditingName();
+        }
+        else {
+            VisualLogging.logClick(this.valueElement, event);
+            this.startEditingValue();
+        }
+    }
+    handleContextMenuEvent(context, event) {
+        const contextMenu = new UI.ContextMenu.ContextMenu(event);
+        if (this.property.parsedOk && this.parent?.root) {
+            const sectionIndex = this.#stylesContainer.focusedSectionIndex();
+            contextMenu.defaultSection().appendCheckboxItem(i18nString(UIStrings.togglePropertyAndContinueEditing), async () => {
+                if (this.treeOutline) {
+                    const propertyIndex = this.treeOutline.rootElement().indexOfChild(this);
+                    // order matters here: this.editingCancelled may invalidate this.treeOutline.
+                    this.editingCancelled(context);
+                    await this.toggleDisabled(!this.property.disabled);
+                    event.consume();
+                    this.#stylesContainer.continueEditingElement(sectionIndex, propertyIndex);
+                }
+            }, { checked: !this.property.disabled, jslogContext: 'toggle-property-and-continue-editing' });
+        }
+        const revealCallback = this.navigateToSource.bind(this);
+        contextMenu.defaultSection().appendItem(i18nString(UIStrings.openInSourcesPanel), revealCallback, { jslogContext: 'reveal-in-sources-panel' });
+        void contextMenu.show();
+    }
+    handleCopyContextMenuEvent(event) {
+        const target = event.target;
+        if (!target) {
+            return;
+        }
+        const contextMenu = this.createCopyContextMenu(event);
+        void contextMenu.show();
+    }
+    createCopyContextMenu(event) {
+        const contextMenu = new UI.ContextMenu.ContextMenu(event);
+        contextMenu.headerSection().appendItem(i18nString(UIStrings.copyDeclaration), () => {
+            const propertyText = `${this.property.name}: ${this.property.value};`;
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(propertyText);
+        }, { jslogContext: 'copy-declaration' });
+        contextMenu.headerSection().appendItem(i18nString(UIStrings.copyProperty), () => {
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(this.property.name);
+        }, { jslogContext: 'copy-property' });
+        contextMenu.headerSection().appendItem(i18nString(UIStrings.copyValue), () => {
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(this.property.value);
+        }, { jslogContext: 'copy-value' });
+        contextMenu.headerSection().appendItem(i18nString(UIStrings.copyRule), () => {
+            const ruleText = this.#parentSection.formatLeadingProperties().ruleText;
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(ruleText);
+        }, { jslogContext: 'copy-rule' });
+        contextMenu.headerSection().appendItem(i18nString(UIStrings.copyCssDeclarationAsJs), this.copyCssDeclarationAsJs.bind(this), { jslogContext: 'copy-css-declaration-as-js' });
+        contextMenu.clipboardSection().appendItem(i18nString(UIStrings.copyAllDeclarations), () => {
+            const allDeclarationText = this.#parentSection.formatLeadingProperties().allDeclarationText;
+            Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(allDeclarationText);
+        }, { jslogContext: 'copy-all-declarations' });
+        contextMenu.clipboardSection().appendItem(i18nString(UIStrings.copyAllCssDeclarationsAsJs), this.copyAllCssDeclarationAsJs.bind(this), { jslogContext: 'copy-all-css-declarations-as-js' });
+        contextMenu.footerSection().appendItem(i18nString(UIStrings.viewComputedValue), () => {
+            void this.viewComputedValue();
+        }, { jslogContext: 'view-computed-value' });
+        return contextMenu;
+    }
+    async viewComputedValue() {
+        const computedStyleWidget = ElementsPanel.instance().getComputedStyleWidget();
+        if (computedStyleWidget.isHidden()) {
+            await UI.ViewManager.ViewManager.instance().showView('computed');
+        }
+        let propertyNamePattern = '';
+        if (this.isShorthand) {
+            propertyNamePattern = '^' + this.property.name + '-';
+        }
+        else {
+            propertyNamePattern = '^' + this.property.name + '$';
+        }
+        const regex = new RegExp(propertyNamePattern, 'i');
+        await computedStyleWidget.filterComputedStyles(regex);
+        computedStyleWidget.filterText = this.property.name;
+    }
+    copyCssDeclarationAsJs() {
+        const cssDeclarationValue = getCssDeclarationAsJavascriptProperty(this.property);
+        Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(cssDeclarationValue);
+    }
+    copyAllCssDeclarationAsJs() {
+        const leadingProperties = this.#parentSection.style().leadingProperties();
+        const cssDeclarationsAsJsProperties = leadingProperties.filter(property => !property.disabled).map(getCssDeclarationAsJavascriptProperty);
+        Host.InspectorFrontendHost.InspectorFrontendHostInstance.copyText(cssDeclarationsAsJsProperties.join(',\n'));
+    }
+    navigateToSource(element, omitFocus) {
+        if (!this.#parentSection.navigable) {
+            return;
+        }
+        const propertyNameClicked = element === this.nameElement;
+        const uiLocation = Bindings.CSSWorkspaceBinding.CSSWorkspaceBinding.instance().propertyUILocation(this.property, propertyNameClicked);
+        if (uiLocation) {
+            void Common.Revealer.reveal(uiLocation, omitFocus);
+        }
+    }
+    startEditingValue() {
+        const context = {
+            expanded: this.expanded,
+            hasChildren: this.isExpandable(),
+            isEditingName: false,
+            originalProperty: this.property,
+            previousContent: this.value,
+        };
+        // Grid definitions are often multiline. Instead of showing the authored text reformat it a little bit nicer.
+        if (SDK.CSSMetadata.cssMetadata().isGridAreaDefiningProperty(this.name)) {
+            const splitResult = TextUtils.TextUtils.Utils.splitStringByRegexes(this.value, [SDK.CSSMetadata.GridAreaRowRegex]);
+            context.previousContent = splitResult.map(result => result.value.trim()).join('\n');
+        }
+        this.#startEditing(context);
+    }
+    startEditingName() {
+        const context = {
+            expanded: this.expanded,
+            hasChildren: this.isExpandable(),
+            isEditingName: true,
+            originalProperty: this.property,
+            previousContent: this.name.split('\n').map(l => l.trim()).join('\n'),
+        };
+        this.#startEditing(context);
+    }
+    #startEditing(context) {
+        this.contextForTest = context;
+        // FIXME: we don't allow editing of longhand properties under a shorthand right now.
+        if (this.parent instanceof StylePropertyTreeElement && this.parent.isShorthand) {
+            return;
+        }
+        if (this.#lazyRender) {
+            this.#stylesContainer.untrackForLazyRendering(this.listItemElement);
+            this.#lazyRender = false;
+            this.updateTitle();
+        }
+        const selectedElement = context.isEditingName ? this.nameElement : this.valueElement;
+        if (!selectedElement) {
+            return;
+        }
+        if (UI.UIUtils.isBeingEdited(selectedElement)) {
+            return;
+        }
+        // Lie about our children to prevent expanding on double click and to collapse shorthands.
+        this.setExpandable(false);
+        selectedElement.parentElement?.classList.add('child-editing');
+        selectedElement.textContent = context.previousContent; // remove color swatch and the like
+        function pasteHandler(context, event) {
+            const clipboardEvent = event;
+            const clipboardData = clipboardEvent.clipboardData;
+            if (!clipboardData) {
+                return;
+            }
+            const data = clipboardData.getData('Text');
+            if (!data) {
+                return;
+            }
+            const colonIdx = data.indexOf(':');
+            if (colonIdx < 0) {
+                return;
+            }
+            const name = data.substring(0, colonIdx).trim();
+            const value = data.substring(colonIdx + 1).trim();
+            event.preventDefault();
+            if (typeof context.originalName === 'undefined') {
+                if (this.nameElement) {
+                    context.originalName = this.nameElement.textContent || '';
+                }
+                if (this.valueElement) {
+                    context.originalValue = this.valueElement.textContent || '';
+                }
+            }
+            this.property.name = name;
+            this.property.value = value;
+            if (this.nameElement) {
+                this.nameElement.textContent = name;
+                this.nameElement.normalize();
+            }
+            if (this.valueElement) {
+                this.valueElement.textContent = value;
+                this.valueElement.normalize();
+            }
+            const target = event.target;
+            void this.editingCommitted(target.textContent || '', context, 'forward');
+        }
+        function blurListener(context, event) {
+            const target = event.target;
+            let text = target.textContent;
+            if (!context.isEditingName) {
+                text = this.value || text;
+            }
+            void this.editingCommitted(text || '', context, '');
+        }
+        this.originalPropertyText = this.property.propertyText || '';
+        this.#stylesContainer.setEditingStyle(true);
+        selectedElement.parentElement?.scrollIntoViewIfNeeded(false);
+        this.prompt = new CSSPropertyPrompt(this, context.isEditingName, Array.from(this.#gridNames ?? []));
+        this.prompt.setAutocompletionTimeout(0);
+        this.prompt.addEventListener("TextChanged" /* UI.TextPrompt.Events.TEXT_CHANGED */, () => {
+            void this.applyFreeFlowStyleTextEdit(context);
+        });
+        const invalidString = this.property.getInvalidStringForInvalidProperty();
+        if (invalidString) {
+            UI.ARIAUtils.LiveAnnouncer.alert(invalidString);
+        }
+        const proxyElement = this.prompt.attachAndStartEditing(selectedElement, blurListener.bind(this, context));
+        this.navigateToSource(selectedElement, true);
+        proxyElement.addEventListener('keydown', this.editingNameValueKeyDown.bind(this, context), false);
+        proxyElement.addEventListener('keypress', this.editingNameValueKeyPress.bind(this, context), false);
+        if (context.isEditingName) {
+            proxyElement.addEventListener('paste', pasteHandler.bind(this, context), false);
+            proxyElement.addEventListener('contextmenu', this.handleContextMenuEvent.bind(this, context), false);
+        }
+        this.prompt.selectAll();
+    }
+    editingNameValueKeyDown(context, event) {
+        if (event.handled) {
+            return;
+        }
+        const keyboardEvent = event;
+        const target = keyboardEvent.target;
+        let result;
+        if ((keyboardEvent.key === 'Enter' && !keyboardEvent.shiftKey) ||
+            (context.isEditingName && keyboardEvent.key === ' ')) {
+            result = 'forward';
+        }
+        else if (keyboardEvent.keyCode === UI.KeyboardShortcut.Keys.Esc.code ||
+            keyboardEvent.key === Platform.KeyboardUtilities.ESCAPE_KEY) {
+            result = 'cancel';
+        }
+        else if (!context.isEditingName && this.newProperty &&
+            keyboardEvent.keyCode === UI.KeyboardShortcut.Keys.Backspace.code) {
+            // For a new property, when Backspace is pressed at the beginning of new property value, move back to the property name.
+            const selection = target.getComponentSelection();
+            if (selection && selection.isCollapsed && !selection.focusOffset) {
+                event.preventDefault();
+                result = 'backward';
+            }
+        }
+        else if (keyboardEvent.key === 'Tab') {
+            result = keyboardEvent.shiftKey ? 'backward' : 'forward';
+            event.preventDefault();
+        }
+        if (result) {
+            switch (result) {
+                case 'cancel':
+                    this.editingCancelled(context);
+                    if (context.isEditingName) {
+                        this.nameElement?.focus();
+                    }
+                    else {
+                        this.valueElement?.focus();
+                    }
+                    break;
+                case 'forward':
+                case 'backward':
+                    void this.editingCommitted(target.textContent || '', context, result);
+                    break;
+            }
+            event.consume();
+            return;
+        }
+    }
+    static shouldCommitValueSemicolon(text, cursorPosition) {
+        // FIXME: should this account for semicolons inside comments?
+        let openQuote = '';
+        const openParens = [];
+        for (let i = 0; i < cursorPosition; ++i) {
+            const ch = text[i];
+            if (ch === '\\' && openQuote !== '') {
+                ++i;
+            } // skip next character inside string
+            else if (!openQuote && (ch === '"' || ch === '\'')) {
+                openQuote = ch;
+            }
+            else if (ch === '[') {
+                openParens.push(']');
+            }
+            else if (ch === '{') {
+                openParens.push('}');
+            }
+            else if (ch === '(') {
+                openParens.push(')');
+            }
+            else if (openQuote === ch) {
+                openQuote = '';
+            }
+            else if (openParens.at(-1) === ch && !openQuote) {
+                openParens.pop();
+            }
+        }
+        return !openQuote && openParens.length === 0;
+    }
+    editingNameValueKeyPress(context, event) {
+        const keyboardEvent = event;
+        const target = keyboardEvent.target;
+        const keyChar = String.fromCharCode(keyboardEvent.charCode);
+        const selectionLeftOffset = this.#selectionLeftOffset(target);
+        const isFieldInputTerminated = (context.isEditingName ? keyChar === ':' :
+            keyChar === ';' && selectionLeftOffset !== null &&
+                StylePropertyTreeElement.shouldCommitValueSemicolon(target.textContent || '', selectionLeftOffset));
+        if (isFieldInputTerminated) {
+            // Enter or colon (for name)/semicolon outside of string (for value).
+            event.consume(true);
+            void this.editingCommitted(target.textContent || '', context, 'forward');
+            return;
+        }
+    }
+    /** @returns Selection offset relative to `element` */
+    #selectionLeftOffset(element) {
+        const selection = element.getComponentSelection();
+        if (!selection?.containsNode(element, true)) {
+            return null;
+        }
+        let leftOffset = selection.anchorOffset;
+        let node = selection.anchorNode;
+        while (node !== element) {
+            while (node?.previousSibling) {
+                node = node.previousSibling;
+                leftOffset += node.textContent?.length ?? 0;
+            }
+            node = node?.parentNodeOrShadowHost() ?? null;
+        }
+        return leftOffset;
+    }
+    async applyFreeFlowStyleTextEdit(context) {
+        if (!this.prompt || !this.#stylesContainer.node()) {
+            return;
+        }
+        const enteredText = this.prompt.text();
+        if (context.isEditingName && enteredText.includes(':')) {
+            void this.editingCommitted(enteredText, context, 'forward');
+            return;
+        }
+        const valueText = this.prompt.textWithCurrentSuggestion();
+        if (valueText.includes(';')) {
+            return;
+        }
+        // Prevent destructive side-effects during live-edit. crbug.com/433889
+        const parentNode = this.#stylesContainer.node();
+        if (parentNode) {
+            const isPseudo = Boolean(parentNode.pseudoType());
+            if (isPseudo) {
+                if (this.name.toLowerCase() === 'content') {
+                    return;
+                }
+                const lowerValueText = valueText.trim().toLowerCase();
+                if (lowerValueText.startsWith('content:') || lowerValueText === 'display: none') {
+                    return;
+                }
+            }
+        }
+        if (context.isEditingName) {
+            if (valueText.includes(':')) {
+                await this.applyStyleText(valueText, false);
+            }
+            else if (this.hasBeenEditedIncrementally) {
+                await this.applyOriginalStyle(context);
+            }
+        }
+        else if (this.nameElement) {
+            await this.applyStyleText(`${this.nameElement.textContent}: ${valueText}`, false);
+        }
+    }
+    kickFreeFlowStyleEditForTest() {
+        const context = this.contextForTest;
+        return this.applyFreeFlowStyleTextEdit(context);
+    }
+    editingEnded(context) {
+        this.setExpandable(context.hasChildren);
+        if (context.expanded) {
+            this.expand();
+        }
+        const editedElement = context.isEditingName ? this.nameElement : this.valueElement;
+        // The proxyElement has been deleted, no need to remove listener.
+        if (editedElement?.parentElement) {
+            editedElement.parentElement.classList.remove('child-editing');
+        }
+        this.#stylesContainer.setEditingStyle(false);
+    }
+    editingCancelled(context) {
+        this.removePrompt();
+        if (this.hasBeenEditedIncrementally) {
+            void this.applyOriginalStyle(context);
+        }
+        else if (this.newProperty && this.treeOutline) {
+            this.treeOutline.removeChild(this);
+        }
+        this.updateTitle();
+        // This should happen last, as it clears the info necessary to restore the property value after [Page]Up/Down changes.
+        this.editingEnded(context);
+    }
+    async commitAiSuggestion(fullText) {
+        const isEditingName = UI.UIUtils.isBeingEdited(this.nameElement);
+        const context = {
+            expanded: this.expanded,
+            hasChildren: this.isExpandable(),
+            isEditingName,
+            originalProperty: this.property,
+            previousContent: isEditingName ? this.name : this.value,
+        };
+        this.removePrompt();
+        this.editingEnded(context);
+        await this.applyStyleText(fullText, true);
+    }
+    async applyOriginalStyle(context) {
+        await this.applyStyleText(this.originalPropertyText, false, context.originalProperty);
+    }
+    findSibling(moveDirection) {
+        let target = this;
+        do {
+            const sibling = moveDirection === 'forward' ? target.nextSibling : target.previousSibling;
+            target = sibling instanceof StylePropertyTreeElement ? sibling : null;
+        } while (target?.inherited());
+        return target;
+    }
+    async editingCommitted(userInput, context, moveDirection) {
+        this.removePrompt();
+        this.editingEnded(context);
+        const isEditingName = context.isEditingName;
+        // If the underlying property has been ripped out, always assume that the value having been entered was
+        // a name-value pair and attempt to process it via the SDK.
+        if (!this.nameElement || !this.valueElement) {
+            return;
+        }
+        const nameElementValue = this.nameElement.textContent || '';
+        const nameValueEntered = (isEditingName && nameElementValue.includes(':')) || !this.property;
+        // Determine where to move to before making changes
+        let createNewProperty = false;
+        let moveToSelector = false;
+        const isDataPasted = typeof context.originalName !== 'undefined';
+        const isDirtyViaPaste = isDataPasted &&
+            (this.nameElement.textContent !== context.originalName ||
+                this.valueElement.textContent !== context.originalValue);
+        const isPropertySplitPaste = isDataPasted && isEditingName && this.valueElement.textContent !== context.originalValue;
+        let moveTo = this;
+        const moveToOther = (isEditingName !== (moveDirection === 'forward'));
+        const abandonNewProperty = this.newProperty && !userInput && (moveToOther || isEditingName);
+        if (moveDirection === 'forward' && (!isEditingName || isPropertySplitPaste) ||
+            moveDirection === 'backward' && isEditingName) {
+            moveTo = moveTo.findSibling(moveDirection);
+            if (!moveTo) {
+                if (moveDirection === 'forward' && (!this.newProperty || userInput)) {
+                    createNewProperty = true;
+                }
+                else if (moveDirection === 'backward') {
+                    moveToSelector = true;
+                }
+            }
+        }
+        // Make the Changes and trigger the moveToNextCallback after updating.
+        let moveToIndex = -1;
+        if (moveTo !== null && this.treeOutline) {
+            moveToIndex = this.treeOutline.rootElement().indexOfChild(moveTo);
+        }
+        const blankInput = Platform.StringUtilities.isWhitespace(userInput);
+        const shouldCommitNewProperty = this.newProperty &&
+            (isPropertySplitPaste || moveToOther || (!moveDirection && !isEditingName) || (isEditingName && blankInput) ||
+                nameValueEntered);
+        if (((userInput !== context.previousContent || isDirtyViaPaste) && !this.newProperty) || shouldCommitNewProperty) {
+            let propertyText;
+            if (nameValueEntered) {
+                propertyText = this.nameElement.textContent;
+            }
+            else if (blankInput ||
+                (this.newProperty && Platform.StringUtilities.isWhitespace(this.valueElement.textContent || ''))) {
+                propertyText = '';
+            }
+            else if (isEditingName) {
+                propertyText = userInput + ': ' + this.property.value;
+            }
+            else {
+                propertyText = this.property.name + ': ' + userInput;
+            }
+            await this.applyStyleText(propertyText || '', true);
+            moveToNextCallback.call(this, this.newProperty, !blankInput, this.#parentSection);
+        }
+        else {
+            if (isEditingName) {
+                this.property.name = userInput;
+            }
+            else {
+                this.property.value = userInput;
+            }
+            if (!isDataPasted && !this.newProperty) {
+                this.updateTitle();
+            }
+            moveToNextCallback.call(this, this.newProperty, false, this.#parentSection);
+        }
+        /**
+         * The Callback to start editing the next/previous property/selector.
+         */
+        function moveToNextCallback(alreadyNew, valueChanged, section) {
+            if (!moveDirection) {
+                this.#stylesContainer.resetFocus();
+                return;
+            }
+            // User just tabbed through without changes.
+            if (moveTo && moveTo.parent) {
+                if (isEditingName) {
+                    moveTo.startEditingValue();
+                }
+                else {
+                    moveTo.startEditingName();
+                }
+                return;
+            }
+            // User has made a change then tabbed, wiping all the original treeElements.
+            // Recalculate the new treeElement for the same property we were going to edit next.
+            if (moveTo && !moveTo.parent) {
+                const rootElement = section.propertiesTreeOutline.rootElement();
+                if (moveDirection === 'forward' && blankInput && !isEditingName) {
+                    --moveToIndex;
+                }
+                if (moveToIndex >= rootElement.childCount() && !this.newProperty) {
+                    createNewProperty = true;
+                }
+                else {
+                    const treeElement = (moveToIndex >= 0 ? rootElement.childAt(moveToIndex) : null);
+                    if (treeElement) {
+                        if (alreadyNew && blankInput) {
+                            if (moveDirection === 'forward') {
+                                treeElement.startEditingName();
+                            }
+                            else {
+                                treeElement.startEditingValue();
+                            }
+                        }
+                        else if (!isEditingName || isPropertySplitPaste) {
+                            treeElement.startEditingName();
+                        }
+                        else {
+                            treeElement.startEditingValue();
+                        }
+                        return;
+                    }
+                    if (!alreadyNew) {
+                        moveToSelector = true;
+                    }
+                }
+            }
+            // Create a new attribute in this section (or move to next editable selector if possible).
+            if (createNewProperty) {
+                if (alreadyNew && !valueChanged && (isEditingName !== (moveDirection === 'backward'))) {
+                    return;
+                }
+                section.addNewBlankProperty().startEditingName();
+                return;
+            }
+            if (abandonNewProperty) {
+                moveTo = this.findSibling(moveDirection);
+                const sectionToEdit = (moveTo || moveDirection === 'backward') ? section : section.nextEditableSibling();
+                if (sectionToEdit) {
+                    if (sectionToEdit.isHeaderEditable()) {
+                        sectionToEdit.startEditingSelector();
+                    }
+                    else {
+                        sectionToEdit.moveEditorFromSelector(moveDirection);
+                    }
+                }
+                return;
+            }
+            if (moveToSelector) {
+                if (section.isHeaderEditable()) {
+                    section.startEditingSelector();
+                }
+                else {
+                    section.moveEditorFromSelector(moveDirection);
+                }
+            }
+        }
+    }
+    removePrompt() {
+        // BUG 53242. This cannot go into editingEnded(), as it should always happen first for any editing outcome.
+        if (this.prompt) {
+            this.prompt.detach();
+            this.prompt = null;
+            this.section().activeAiSuggestion = undefined;
+        }
+    }
+    styleTextAppliedForTest() {
+    }
+    // Changes to an item that isn't connected to the DOM are not applied to the style.
+    #isConnected() {
+        return this.listItemElement.isConnected;
+    }
+    applyStyleText(styleText, majorChange, property) {
+        if (!this.#isConnected()) {
+            return Promise.resolve();
+        }
+        return this.applyStyleThrottler.schedule(this.innerApplyStyleText.bind(this, styleText, majorChange, property));
+    }
+    async innerApplyStyleText(styleText, majorChange, property) {
+        // this.property might have been nulled at the end of the last innerApplyStyleText.
+        if (!this.treeOutline || !this.property) {
+            return;
+        }
+        if (!this.#isConnected()) {
+            return;
+        }
+        const oldStyleRange = this.style.range;
+        if (!oldStyleRange) {
+            return;
+        }
+        const hasBeenEditedIncrementally = this.hasBeenEditedIncrementally;
+        styleText = styleText.replace(/[\xA0\t]/g, ' ').trim(); // Replace &nbsp; with whitespace.
+        if (!styleText.length && majorChange && this.newProperty && !hasBeenEditedIncrementally) {
+            // The user deleted everything and never applied a new property value via Up/Down scrolling/live editing, so remove the tree element and update.
+            this.parent?.removeChild(this);
+            return;
+        }
+        const currentNode = this.#stylesContainer.node();
+        this.#stylesContainer.setUserOperation(true);
+        this.#stylesContainer.suppressResets();
+        styleText += Platform.StringUtilities.findUnclosedCssQuote(styleText);
+        styleText += ')'.repeat(Platform.StringUtilities.countUnmatchedLeftParentheses(styleText));
+        // Append a ";" if the new text does not end in ";".
+        // FIXME: this does not handle trailing comments.
+        if (styleText.length && !/;\s*$/.test(styleText)) {
+            styleText += ';';
+        }
+        const overwriteProperty = !this.newProperty || hasBeenEditedIncrementally;
+        let success = await this.property.setText(styleText, majorChange, overwriteProperty);
+        if (success && majorChange) {
+            Badges.UserBadges.instance().recordAction(Badges.BadgeAction.CSS_RULE_MODIFIED);
+        }
+        // Revert to the original text if applying the new text failed
+        if (hasBeenEditedIncrementally && majorChange && !success) {
+            majorChange = false;
+            success = await this.property.setText(this.originalPropertyText, majorChange, overwriteProperty);
+        }
+        this.#stylesContainer.setUserOperation(false);
+        // TODO: using this.property.index to access its containing StyleDeclaration's property will result in
+        // off-by-1 errors when the containing StyleDeclaration's respective property has already been deleted.
+        // These referencing logic needs to be updated to be more robust.
+        const updatedProperty = property || this.style.propertyAt(this.property.index);
+        const isPropertyWithinBounds = this.property.index < this.style.allProperties().length;
+        if (!success || (!updatedProperty && isPropertyWithinBounds)) {
+            if (majorChange) {
+                // It did not apply, cancel editing.
+                if (this.newProperty) {
+                    this.treeOutline.removeChild(this);
+                }
+                else {
+                    this.updateTitle();
+                }
+            }
+            this.styleTextAppliedForTest();
+            return;
+        }
+        this.#matchedStyles.resetActiveProperties();
+        this.hasBeenEditedIncrementally = true;
+        // null check for updatedProperty before setting this.property as the code never expects this.property to be undefined or null.
+        // This occurs when deleting the last index of a StylePropertiesSection as this.style._allProperties array gets updated
+        // before we index it when setting the value for updatedProperty
+        const deleteProperty = majorChange && !styleText.length;
+        if (!deleteProperty && updatedProperty) {
+            this.property = updatedProperty;
+        }
+        // Only track committed edits (`majorChange` is true), skipping intermediate live previews and reverts.
+        if (majorChange) {
+            const newName = deleteProperty ? '' : this.property.name;
+            const newValue = deleteProperty ? '' : this.property.value;
+            Elements.StyleChanges.trackStylePropertyEdit(this.#stylesContainer.changeTracker, currentNode ?? this.#matchedStyles.node(), {
+                ruleHeader: this.#parentSection.headerText(),
+                oldName: this.#lastCommittedProperty.name,
+                oldValue: this.#lastCommittedProperty.value,
+                newName,
+                newValue,
+            });
+            this.#lastCommittedProperty = { name: newName, value: newValue };
+        }
+        if (currentNode === this.node()) {
+            this.updatePane();
+        }
+        this.styleTextAppliedForTest();
+    }
+    ondblclick() {
+        return true; // handled
+    }
+    isEventWithinDisclosureTriangle(event) {
+        return event.target === this.expandElement;
+    }
+    renderActiveAiSuggestion(activeAiSuggestion) {
+        if (!this.prompt) {
+            return;
+        }
+        const isEditingName = UI.UIUtils.isBeingEdited(this.nameElement);
+        if (isEditingName) {
+            this.prompt.applySuggestion({ text: activeAiSuggestion.name, disableAcceptSuggestionOnStopCharacters: true }, true);
+            this.#showGhostTextInValue(activeAiSuggestion.value);
+        }
+        else {
+            // Only has ghost text for one field - name part or value part
+            const currentSuggestedText = isEditingName ? activeAiSuggestion.name : activeAiSuggestion.value;
+            this.prompt.applySuggestion({ text: currentSuggestedText, disableAcceptSuggestionOnStopCharacters: true }, true);
+        }
+    }
+    clearActiveAiSuggestion() {
+        this.#clearGhostTextInValue();
+    }
+    #showGhostTextInValue(text) {
+        if (!this.valueElement) {
+            return;
+        }
+        this.#clearGhostTextInValue();
+        if (this.value === text) {
+            return;
+        }
+        if (this.value) {
+            // If there is an existing value, and user is editing the name field
+            // which leads to a new value suggestion, then the previous value should no
+            // longer be valid.
+            this.listItemElement.classList.add('not-parsed-ok', 'invalid-property-value');
+        }
+        const ghostTextElement = document.createElement('span');
+        ghostTextElement.classList.add('ghost-value-prediction');
+        ghostTextElement.textContent = text;
+        this.valueElement.insertAdjacentElement('afterend', ghostTextElement);
+    }
+    #clearGhostTextInValue() {
+        const ghostTextElement = this.listItemElement.querySelector('.ghost-value-prediction');
+        if (!ghostTextElement) {
+            return;
+        }
+        ghostTextElement.remove();
+        // If there's no value, there's nothing to restore
+        if (!this.value) {
+            return;
+        }
+        // Restore original classes
+        if (this.property.parsedOk) {
+            this.listItemElement.classList.remove('not-parsed-ok', 'invalid-property-value');
+        }
+        else {
+            const invalidPropertyValue = SDK.CSSMetadata.cssMetadata().isCSSPropertyName(this.property.name);
+            if (!invalidPropertyValue) {
+                this.listItemElement.classList.remove('invalid-property-value');
+            }
+        }
+    }
+}
+export class GhostStylePropertyTreeElement extends StylePropertyTreeElement {
+    constructor(stylesContainer, section, matchedStyles, property) {
+        super({
+            stylesContainer,
+            section,
+            matchedStyles,
+            property,
+            isShorthand: false,
+            inherited: false,
+            overloaded: false,
+            newProperty: false,
+        });
+    }
+    onattach() {
+        this.listItemElement.classList.add('ghost-row');
+        this.updateTitle();
+    }
+    updateTitle() {
+        this.listItemElement.removeChildren();
+        this.nameElement = Renderer.renderNameElement(this.name);
+        this.listItemElement.appendChild(this.nameElement);
+        this.listItemElement.createChild('span', 'styles-name-value-separator').textContent = ': ';
+        this.valueElement = this.listItemElement.createChild('span');
+        this.valueElement.textContent = this.value;
+        this.listItemElement.createChild('span', 'styles-semicolon').textContent = ';';
+    }
+}
+//# sourceMappingURL=StylePropertyTreeElement.js.map

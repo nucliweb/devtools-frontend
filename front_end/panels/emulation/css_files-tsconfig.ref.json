@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationDir": ".",
+    "emitDeclarationOnly": true,
+    "outDir": ".",
+    "skipLibCheck": true
+  },
+  "files": [
+    "advancedApp.css.js",
+    "deviceModeView.css.js",
+    "inspectedPagePlaceholder.css.js",
+    "mediaQueryInspector.css.js"
+  ]
+}

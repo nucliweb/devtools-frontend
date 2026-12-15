@@ -1,0 +1,25 @@
+import * as i18n from '../../core/i18n/i18n.js';
+import type * as Platform from '../../core/platform/platform.js';
+import * as SDK from '../../core/sdk/sdk.js';
+import type * as Protocol from '../../generated/protocol.js';
+import { ExpandableApplicationPanelTreeElement } from './ApplicationPanelTreeElement.js';
+import type { ResourcesPanel } from './ResourcesPanel.js';
+export declare const i18nString: i18n.LocalizeString;
+export declare class StorageBucketsTreeParentElement extends ExpandableApplicationPanelTreeElement {
+    #private;
+    constructor(storagePanel: ResourcesPanel);
+    initialize(): void;
+    removeBucketsForModel(model: SDK.StorageBucketsModel.StorageBucketsModel): void;
+    get itemURL(): Platform.DevToolsPath.UrlString;
+    getBucketTreeElement(model: SDK.StorageBucketsModel.StorageBucketsModel, { bucket: { storageKey, name }, }: Protocol.Storage.StorageBucketInfo): StorageBucketsTreeElement | null;
+}
+export declare class StorageBucketsTreeElement extends ExpandableApplicationPanelTreeElement {
+    #private;
+    constructor(resourcesPanel: ResourcesPanel, model: SDK.StorageBucketsModel.StorageBucketsModel, bucketInfo: Protocol.Storage.StorageBucketInfo);
+    initialize(): void;
+    get itemURL(): Platform.DevToolsPath.UrlString;
+    get model(): SDK.StorageBucketsModel.StorageBucketsModel;
+    get bucketInfo(): Protocol.Storage.StorageBucketInfo;
+    set bucketInfo(bucketInfo: Protocol.Storage.StorageBucketInfo);
+    onselect(selectedByUser?: boolean): boolean;
+}

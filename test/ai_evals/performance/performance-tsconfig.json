@@ -1,0 +1,86 @@
+{
+  "compilerOptions": {
+    "allowJs": false,
+    "allowSyntheticDefaultImports": true,
+    "checkJs": false,
+    "composite": false,
+    "declaration": false,
+    "disableSourceOfProjectReferenceRedirect": true,
+    "experimentalDecorators": true,
+    "forceConsistentCasingInFileNames": true,
+    "incremental": false,
+    "inlineSources": true,
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "ES2023",
+      "ES2024.Promise",
+      "ESNext.Iterator",
+      "ESNext.Collection",
+      "ESNext.Array",
+      "ESNext.Disposable"
+    ],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmitOnError": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "outDir": ".",
+    "preserveConstEnums": true,
+    "rootDir": "../../../../../../test/ai_evals/performance",
+    "rootDirs": [
+      "../../../../../../",
+      "../../../"
+    ],
+    "skipLibCheck": true,
+    "sourceMap": true,
+    "strict": true,
+    "target": "ES2023",
+    "typeRoots": [
+      "../../../../../../node_modules/@types",
+      "../../../../../../node_modules"
+    ],
+    "types": [
+      "node",
+      "undici-types"
+    ],
+    "useUnknownInCatchVariables": false
+  },
+  "files": [
+    "../../../../../../test/ai_evals/performance/cls-dynamic-element-shift.test.ts",
+    "../../../../../../test/ai_evals/performance/cls-good-cwv-check.test.ts",
+    "../../../../../../test/ai_evals/performance/cls-layout-animations.test.ts",
+    "../../../../../../test/ai_evals/performance/cls-unsized-image.test.ts",
+    "../../../../../../test/ai_evals/performance/cls-webfont-loading.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-good-cwv-check.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-high-ttfb.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-load-delay-low-priority.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-load-delay-request-chain.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-load-duration-large-font.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-load-duration-large-image.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-render-delay-forced-reflow.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-render-delay-layout-paint.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-render-delay-long-scripting.test.ts",
+    "../../../../../../test/ai_evals/performance/lcp-render-delay-thousand-cuts.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-backend-latency.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-bad-cls.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-bad-inp.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-bad-lcp.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-low-lighthouse-score.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-memory-leak.test.ts",
+    "../../../../../../test/ai_evals/performance/perf-problems-smoothness-fps.test.ts",
+    "../../../../../../front_end/legacy/legacy-defs.d.ts",
+    "../../../../../../front_end/global_typings/global_defs.d.ts",
+    "../../../../../../node_modules/@types/filesystem/index.d.ts",
+    "../../../../../../node_modules/@types/filewriter/index.d.ts"
+  ],
+  "references": [
+    {
+      "path": "../harness_library-tsconfig.ref.json"
+    },
+    {
+      "path": "../helpers/helpers-tsconfig.ref.json"
+    }
+  ]
+}

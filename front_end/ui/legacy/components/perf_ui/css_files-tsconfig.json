@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "outDir": "."
+  },
+  "files": [
+    "chartViewport.css.js",
+    "filmStripView.css.js",
+    "flameChart.css.js",
+    "overviewGrid.css.js",
+    "pieChart.css.js",
+    "timelineGrid.css.js",
+    "timelineOverviewInfo.css.js",
+    "timelineOverviewPane.css.js"
+  ]
+}
